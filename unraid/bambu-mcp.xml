@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>bambu-mcp</Name>
-  <Repository>ghcr.io/karilaa-dev/bambu-mcp-docker:main</Repository>
+  <Repository>ghcr.io/karilaa-dev/bambu-mcp-docker:latest</Repository>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Private Bambu Cloud MCP over outbound OpenAI Secure MCP Tunnel. Prepare the private appdata directory and enter your tunnel ID before applying. Open Console and run bambu login and bambu tunnel-key, then restart.</Overview>
+  <Overview>Private Bambu Cloud MCP over outbound OpenAI Secure MCP Tunnel. Enter the tunnel ID and optional runtime API key. Open Console and run bambu login, then restart.</Overview>
   <ExtraParams>--user 99:100 --init --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --restart=unless-stopped</ExtraParams>
-  <Config Name="Private appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Prepare mode 0700, owned by the UID:GID in Extra Parameters." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Persistent settings and credentials. The container needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
   <Config Name="OpenAI tunnel ID" Target="CONTROL_PLANE_TUNNEL_ID" Default="" Mode="" Description="Complete tunnel ID from Platform settings." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="OpenAI runtime API key" Target="CONTROL_PLANE_API_KEY" Default="" Mode="" Description="Restricted key with Tunnels Read + Use. Leave blank to use bambu tunnel-key. A template key is stored in Unraid settings and visible through Docker inspection." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Enable start_print" Target="ENABLE_START_PRINT" Default="false" Mode="" Description="Use true to register the single-printer start tool." Type="Variable" Display="always" Required="true" Mask="false">false</Config>
 </Container>

@@ -7,7 +7,7 @@ This guide covers alternative deployment methods, optional write and LAN tools, 
 * Every user allowed to use the ChatGPT plugin acts through the same Bambu Cloud account. Limit plugin access to intended users.
 * Check workspace policy before enabling write actions (`start_print`). OpenAI documents full custom MCP and write actions for Business and Enterprise/Edu on ChatGPT web; Pro custom MCP access and deep research are limited to read/fetch. Workspace admins can further limit plugins, actions, and who can install them. [ChatGPT plan and action support](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 * Stdio requires a **single active runtime per tunnel ID**, including during upgrades. Choose one deployment method per tunnel ID and stop the previous container before starting a replacement. [Upstream stdio deployment limits](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md#stdio-deployment-limits)
-* The defaults run as UID `99` and GID `100` (`nobody:users` on Unraid) with a mode `0700` appdata directory. Mode `0700` still permits other processes running as the same UID to access the directory. To isolate further, substitute a dedicated numeric `UID:GID` when creating appdata and in the Unraid template's **Extra Parameters** (Advanced View), Docker Compose (`.env`), or `docker run`.
+* Appdata must be writable by the container (default `99:100`). The container leaves its host permissions unchanged. New credential files are private to the container UID.
 * Plaintext secrets are stored in `/config/bambu/cloud.json` (Bambu access/refresh tokens; discovery also writes `printers.json`), `/config/runtime-key` (mode `0600`), and optionally `/config/bambu/cameras.json` (LAN IP and access code). Protect appdata and backups as secrets.
 
 ## Alternative deployment methods
@@ -17,7 +17,7 @@ This guide covers alternative deployment methods, optional write and LAN tools, 
 From a checkout on Unraid, prepare the dedicated appdata directory, build the local image, and install the template:
 
 ```sh
-install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+install -d -o 99 -g 100 /mnt/user/appdata/bambu-mcp
 docker build --platform linux/amd64 -t bambu-mcp:local .
 mkdir -p /boot/config/plugins/dockerMan/templates-user
 cp unraid/bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
@@ -30,7 +30,7 @@ Under **Docker → Add Container → Template**, select **bambu-mcp**, change **
 With the Compose plugin installed, copy the example environment file once, set `CONTROL_PLANE_TUNNEL_ID` (and `IMAGE` if using a published GHCR tag instead of `bambu-mcp:local`), and start the service. Keep the runtime API key and Bambu password out of `.env`.
 
 ```sh
-install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+install -d -o 99 -g 100 /mnt/user/appdata/bambu-mcp
 cp -n .env.example .env
 nano .env
 docker compose up -d --no-build
@@ -43,7 +43,7 @@ Build first (`docker build --platform linux/amd64 -t bambu-mcp:local .`) if usin
 Substitute a published GHCR image tag in place of `bambu-mcp:local` if not building locally. Paste the non-secret tunnel ID when prompted:
 
 ```sh
-install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+install -d -o 99 -g 100 /mnt/user/appdata/bambu-mcp
 read -r -p 'OpenAI tunnel ID: ' CONTROL_PLANE_TUNNEL_ID
 docker run -d --name bambu-mcp --init --user 99:100 --restart unless-stopped \
   --cap-drop ALL --security-opt no-new-privileges --read-only \
@@ -67,8 +67,8 @@ Enter your GitHub username and a classic personal access token with `read:packag
 
 * `bambu login` asks for the Bambu region and the account used in Bambu Handy. The default login method sends an email code; the password method hides input and upstream's CLI handles email verification or authenticator challenges. Always enter codes in a private console.
 * `bambu tunnel-key` hides input and atomically writes `/config/runtime-key` (mode `0600`).
-* **External secret manager:** Mount your key file read-only so it is readable by the container UID, and set `TUNNEL_KEY_FILE` to its absolute container path. The runtime receives only `--control-plane.api-key file:/path`. Although upstream accepts a literal key in `CONTROL_PLANE_API_KEY`, Docker environment values are visible in container inspection and can be inherited by child processes; this entrypoint requires a file.
-* **Rotating the runtime key:** Run `bambu tunnel-key` again (or update the mounted `TUNNEL_KEY_FILE` at its source), restart `bambu-mcp`, verify polling with `bambu diagnose`, and then revoke the old key in [Platform API keys](https://platform.openai.com/settings/organization/api-keys).
+* **External secret manager:** Mount your key file read-only so it is readable by the container UID, and set `TUNNEL_KEY_FILE` to its absolute container path. With the template key blank the runtime reads the mounted file. A nonempty template key (`CONTROL_PLANE_API_KEY`) takes precedence over the file. Docker inspection and Unraid’s saved template expose its value to administrators.
+* **Rotating the runtime key:** Edit the template key and apply, or for file-based setups run `bambu tunnel-key` again (or update the mounted `TUNNEL_KEY_FILE` at its source), restart `bambu-mcp`, verify polling with `bambu diagnose`, and then revoke the old key in [Platform API keys](https://platform.openai.com/settings/organization/api-keys).
 
 ## Start a file already on the SD card (`start_print`)
 
@@ -101,7 +101,7 @@ This stores the IP and access code in `/config/bambu/cameras.json`, keyed by ser
 
 | Observation | What to check |
 | --- | --- |
-| Setup incomplete | Run `docker logs --tail 50 bambu-mcp` and `docker exec bambu-mcp bambu check`. Check appdata ownership, mode `0700`, and configured UID:GID. Restart after login/key setup; recreate after environment changes. |
+| Setup incomplete | Run `docker logs --tail 50 bambu-mcp` and `docker exec bambu-mcp bambu check`. Check that the configured UID:GID can write to appdata. Restart after login/key setup; recreate after environment changes. |
 | Tunnel unhealthy | `bambu diagnose` in Console shows runtime readiness, MCP observations, and poll state. Check the key file, tunnel ID, organization, **Tunnels Read + Use** permission, DNS, clock, and outbound HTTPS to `api.openai.com`. |
 | Healthy but no tools or printers | Docker health requires the runtime's ready flag, a running stdio child, and an observed successful poll with no current poll failures. Stdio protocol evidence appears after client discovery. Then use `list_printers` and `get_status` to verify Bambu separately. Check workspace association and plugin/tool permissions. |
 | Login fails or no cloud printers connect | Verify Bambu Handy account, binding, region, printer online status, outbound HTTPS to Bambu account services, and TLS MQTT on TCP 8883 to the regional broker. Retry `bambu login` for expired credentials. Restart to rerun discovery after an outage. |
@@ -155,9 +155,9 @@ The smoke suite uses disposable appdata, synthetic credentials, mock login and p
 New GHCR packages default to private, even for a public source repository. For anonymous Unraid installs, after the first successful publish open the package’s **Package settings → Change visibility → Public**. Verify with a signed-out Docker client by pulling the exact image from the generated XML before distributing the template. A private package requires the registry login described above. [GitHub Container Registry visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images)
 
 * **Pushes to other branches and pull requests:** Run validation and the offline smoke suite only. No GHCR package or release is published.
-* **Pushes to `main`:** Each passing push publishes `sha-<12-char-sha>` and a matching template. The current branch head also updates `:main`.
-* **Pushed release tags:** Use a Docker-compatible `v*` tag such as `v1.0.0`. After tests pass, the `publish` job pushes the tested image to GHCR under the release tag and uploads a generated installable `my-bambu-mcp.xml` (rendered by `unraid/render-template.py` with that exact GHCR tag) in the `unraid-template` Actions artifact. The highest stable `vMAJOR.MINOR.PATCH` Git tag also publishes `:latest`. Prereleases and backfilled older versions keep their version tags. The `release` job then attaches `my-bambu-mcp.xml` to the corresponding GitHub Release (creating the release if missing).
-* **Manual publish runs (`workflow_dispatch` with `publish` enabled):** After tests pass, publishes the tested image to GHCR under a commit-specific tag (`sha-<12-char-sha>`) and uploads the matching generated `my-bambu-mcp.xml` in the `unraid-template` Actions artifact.
+* **Pushes to `main`:** Each passing push publishes `sha-<12-char-sha>` and the Unraid template. The current branch head also updates `:main`.
+* **Pushed release tags:** Use a Docker-compatible `v*` tag such as `v1.0.0`. After tests pass, the `publish` job pushes the tested image to GHCR under the release tag and uploads a generated installable `my-bambu-mcp.xml` (rendered by `unraid/render-template.py` with the rolling stable `:latest` tag) in the `unraid-template` Actions artifact. The highest stable `vMAJOR.MINOR.PATCH` Git tag also publishes `:latest`. Prereleases and backfilled older versions keep their version tags. The `release` job then attaches `my-bambu-mcp.xml` to the corresponding GitHub Release (creating the release if missing).
+* **Manual publish runs (`workflow_dispatch` with `publish` enabled):** After tests pass, publishes the tested image to GHCR under a commit-specific tag (`sha-<12-char-sha>`) and uploads the stable-channel `my-bambu-mcp.xml` in the `unraid-template` Actions artifact.
 
 ## Reference links
 

@@ -33,7 +33,7 @@ jobs:
             tag="$GITHUB_REF_NAME"
           fi
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$tag"
-          python3 unraid/render-template.py "$image" my-bambu-mcp.xml
+          python3 unraid/render-template.py "${image%:*}:latest" my-bambu-mcp.xml
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Build and test the amd64 image
         env:

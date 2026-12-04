@@ -64,10 +64,7 @@ test('LAN and print opt-in advertise only the intended extra tools', async () =>
   });
 });
 
-test('official runtime uses file token, polls a loopback fixture, and shuts down', { timeout: 25000 }, async () => {
-  const key = 'fake-test-key';
-  writeFileSync('/config/runtime-key', key + '\n', { mode: 0o600 });
-  assert.match(cli('check').stderr, /Bambu credentials/);
+async function checkPolling(key, keyEnv = {}) {
   writeFileSync('/config/bambu/cloud.json', JSON.stringify({
     username: 'test', region: 'US', accessToken: 'offline-placeholder',
   }));
@@ -88,7 +85,7 @@ test('official runtime uses file token, polls a loopback fixture, and shuts down
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   const child = spawn('bambu', ['serve'], {
-    env: { ...process.env, CONTROL_PLANE_BASE_URL: 'http://127.0.0.1:' + http.address().port },
+    env: { ...process.env, ...keyEnv, CONTROL_PLANE_BASE_URL: 'http://127.0.0.1:' + http.address().port },
   });
   let log = '';
   child.stdout.on('data', data => log += data);
@@ -120,6 +117,18 @@ test('official runtime uses file token, polls a loopback fixture, and shuts down
     assert.equal(signal, null);
     assert.equal(code, 0);
   }
+}
+
+test('runtime authenticates with the saved key', { timeout: 25000 }, async () => {
+  const key = 'fake-file-key';
+  writeFileSync('/config/runtime-key', key + '\n', { mode: 0o600 });
+  assert.match(cli('check').stderr, /Bambu credentials/);
+  await checkPolling(key);
+});
+
+test('masked template key takes precedence over the saved key', { timeout: 25000 }, async () => {
+  const key = 'fake-template-key';
+  await checkPolling(key, { CONTROL_PLANE_API_KEY: key });
 });
 
 test('one SD-file request reaches the stub printer with the selected plate and mapping', async () => {
