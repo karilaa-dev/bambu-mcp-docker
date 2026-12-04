@@ -1,6 +1,6 @@
 # Operations, Advanced Setup, and Maintenance
 
-This guide covers alternative deployment methods, optional write and LAN tools, secret management, diagnostics, updates, CI publishing, and licensing provenance for **Bambu Cloud MCP for Unraid**. For the standard Unraid installation using a published GHCR image and generated template, see [README.md](../README.md).
+This guide covers alternative deployment methods, optional write and LAN tools, secret management, diagnostics, updates, CI publishing, and licensing provenance for **Bambu Cloud MCP for Unraid**. For the standard Unraid installation using the public GHCR image and checked-in template, see [README.md](../README.md).
 
 ## Workspace policies and access model
 
@@ -14,7 +14,7 @@ This guide covers alternative deployment methods, optional write and LAN tools, 
 
 ### Build locally on Unraid (without GHCR)
 
-From a checkout on Unraid, prepare the dedicated appdata directory, build the local image, and install the checked-in template (which points to `bambu-mcp:local`):
+From a checkout on Unraid, prepare the dedicated appdata directory, build the local image, and install the template:
 
 ```sh
 install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
@@ -23,7 +23,7 @@ mkdir -p /boot/config/plugins/dockerMan/templates-user
 cp unraid/bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
 ```
 
-Under **Docker → Add Container → Template**, select **bambu-mcp**, set the OpenAI tunnel ID, and apply.
+Under **Docker → Add Container → Template**, select **bambu-mcp**, change **Repository** to `bambu-mcp:local`, set the OpenAI tunnel ID, and apply.
 
 ### Docker Compose
 

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>bambu-mcp</Name>
-  <Repository>bambu-mcp:local</Repository>
+  <Repository>ghcr.io/karilaa-dev/bambu-mcp-docker:main</Repository>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
