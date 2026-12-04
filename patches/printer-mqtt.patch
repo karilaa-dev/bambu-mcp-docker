@@ -1,0 +1,74 @@
+--- a/src/fleet-manager.ts
++++ b/src/fleet-manager.ts
+@@ -27,6 +27,7 @@ export class FleetManager {
+         ? new BambuMQTTClient(await this.cloudMqttConfig(config))
+         : new BambuMQTTClient({
+             host: config.host,
++            localPrinter: true,
+             port: 8883,
+             username: "bblp",
+             password: config.accessCode,
+--- a/src/mqtt-client.ts
++++ b/src/mqtt-client.ts
+@@ -1,3 +1,4 @@
++import { readFileSync } from "node:fs";
+ import * as mqtt from "mqtt";
+ import type { PrinterStatus } from "./types.js";
+
+@@ -8,6 +9,7 @@ export interface MQTTConfig {
+   password: string;
+   deviceId: string;
+   model?: string;
++  localPrinter?: boolean;
+ }
+
+ export class BambuMQTTClient {
+@@ -52,7 +54,11 @@ export class BambuMQTTClient {
+         protocol: "mqtts",
+         username: this.config.username,
+         password: this.config.password,
+-        rejectUnauthorized: false,
++        rejectUnauthorized: true,
++        ...(this.config.localPrinter && {
++          ca: readFileSync("/opt/bambu/printer-ca.pem"),
++          servername: this.config.deviceId,
++        }),
+         reconnectPeriod: 0,
+         connectTimeout: 10000,
+       };
+@@ -60,18 +66,19 @@ export class BambuMQTTClient {
+       this.client = mqtt.connect(options);
+
+       this.client.on("connect", () => {
+-        if (settled) return;
+-        settled = true;
+-        clearTimeout(overallTimeout);
+-        this.connected = true;
+-        this.client!.options.reconnectPeriod = 5000;
+-
+         const reportTopic = `device/${this.config.deviceId}/report`;
+         this.client!.subscribe(reportTopic, (err) => {
++          if (!this.client) return;
++          settled = true;
++          clearTimeout(overallTimeout);
+           if (err) {
++            this.connected = false;
++            this.client.end(true);
+             console.error(`Failed to subscribe to ${reportTopic}:`, err);
+             reject(err);
+           } else {
++            this.connected = true;
++            this.client!.options.reconnectPeriod = 5000;
+             console.error(
+               `Connected to printer ${this.config.deviceId} at ${this.config.host}`,
+             );
+@@ -150,7 +157,8 @@ export class BambuMQTTClient {
+   }
+
+   private nextSeqId(): string {
+-    return (this.sequenceId++).toString();
++    // Replies for the same device may be visible on both transports.
++    return (2 * this.sequenceId++ + (this.config.localPrinter ? 1 : 0)).toString();
+   }
+
+   private isH2D(): boolean {

@@ -10,7 +10,13 @@ globalThis.fetch = async url => {
   return Response.json({ devices: [{ dev_id: 'FIXTURE', name: 'Offline fixture', online: true }] });
 };
 BambuMQTTClient.prototype.connect = async function () {
-  if (process.env.BAMBU_PRINTER_SERIAL) {
+  if (this.config.localPrinter) {
+    assert.equal(this.config.host, '192.0.2.1');
+    assert.equal(this.config.port, 8883);
+    assert.equal(this.config.username, 'bblp');
+    assert.equal(this.config.password, 'test1234');
+    if (process.env.TEST_LAN_DENIED) throw new Error('Offline LAN fixture');
+  } else if (process.env.BAMBU_PRINTER_SERIAL) {
     assert.equal(this.config.host, 'cn.mqtt.bambulab.com');
     assert.equal(this.config.port, 8883);
     assert.equal(this.config.username, 'u_fixture');
@@ -21,6 +27,11 @@ BambuMQTTClient.prototype.connect = async function () {
   }
   this.connected = true;
 };
+let starts = 0;
 BambuMQTTClient.prototype.printFile = async function (options) {
-  return { result: options.file === 'reject.gcode' ? 'FAIL' : 'success', options };
+  starts++;
+  if (options.file === 'timeout.gcode') throw new Error('Fixture acknowledgement timeout');
+  return { result: options.file === 'reject.gcode' ? 'FAIL' : 'success', options, host: this.config.host, starts };
 };
+BambuMQTTClient.prototype.getVersion = async function () { return { host: this.config.host }; };
+BambuMQTTClient.prototype.getCachedStatus = function () { return { host: this.config.host }; };

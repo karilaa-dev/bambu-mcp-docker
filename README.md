@@ -2,9 +2,9 @@
 
 # Bambu Cloud MCP for Unraid
 
-Connect ChatGPT to printers on your Bambu Cloud account. Unraid pulls the public x86-64 image (`ghcr.io/karilaa-dev/bambu-mcp-docker:latest`) directly from GitHub Container Registry (GHCR). The OpenAI tunnel connects outbound over HTTPS, so you can keep the printer in cloud mode and leave inbound ports closed.
+Connect ChatGPT to your Bambu Lab printers over Bambu Cloud, your local network, or both. Unraid pulls the public x86-64 image (`ghcr.io/karilaa-dev/bambu-mcp-docker:latest`) directly from GitHub Container Registry (GHCR). The OpenAI tunnel connects outbound over HTTPS, so you can keep the printer in cloud mode and leave inbound ports closed.
 
-By default, ChatGPT can list printers and read status and firmware versions. Starting a sliced file already on the printer, listing the SD card and viewing a chamber snapshot are optional. Everyone with access to the plugin uses the same Bambu account.
+By default, ChatGPT can list printers and read status and firmware versions. Starting a sliced file already on the printer, listing the SD card and viewing a chamber snapshot are optional. Everyone with access to the plugin shares the configured Bambu account and any saved local printer credentials.
 
 ## 1. Create an OpenAI tunnel and runtime key
 
@@ -37,9 +37,9 @@ Click **Apply**. The template pulls `ghcr.io/karilaa-dev/bambu-mcp-docker:latest
 
 Keep your existing `/boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml` instead of overwriting it. In Unraid **Docker**, open **Edit** on `bambu-mcp`, set **Repository** to `ghcr.io/karilaa-dev/bambu-mcp-docker:latest`, and click **Apply**. If your older template does not include the runtime key variable, either add a **Variable** for `CONTROL_PLANE_API_KEY` manually (masked) or continue using `bambu tunnel-key`.
 
-## 3. Sign in to Bambu
+## 3. Sign in to Bambu or configure LAN
 
-Bambu login is still required on first start, even when **OpenAI runtime API key** is set in the template. On first start the container waits for setup. Open **bambu-mcp → Console** and sign in with your Bambu Handy account:
+On first start, the container waits for setup until an OpenAI runtime key (from the template or `bambu tunnel-key`) and at least one Bambu route are configured. For Bambu Cloud access—or cloud and local routes together—open **bambu-mcp → Console** and sign in with your Bambu Handy account:
 
 ```sh
 bambu login
@@ -47,7 +47,7 @@ bambu check
 exit
 ```
 
-If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
+If you only want local LAN access, local printer credentials saved with `bambu lan` (see [Cloud and local routes](#cloud-and-local-routes)) can suffice without `bambu login`; the OpenAI tunnel and runtime key are still required. If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
 
 After `bambu check` passes on first setup, restart `bambu-mcp` from the Unraid **Docker** tab so the tunnel runtime starts. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
 
@@ -84,8 +84,27 @@ Keep your saved login. Update the container image, then open **Docker → bambu-
 
 If you enabled `start_print`, also set **Cloud printer model** (`BAMBU_PRINTER_MODEL`) to the actual model, such as `H2D` or `P1S`. Click **Apply**. The container uses your saved Bambu account to connect to that one printer over cloud MQTT. Leave the serial blank to discover all account printers automatically.
 
+## Cloud and local routes
+
+Keep your printer in cloud mode for dual access. In **bambu-mcp → Console**, enter the printer’s serial, LAN IPv4 address, and model. The console prompts for the WLAN access code.
+
+```sh
+bambu lan YOUR_SERIAL 192.168.1.50 P1S
+```
+
+Restart the container, refresh the tools in ChatGPT, and call `list_printers`. When both connections succeed, the same printer has two route IDs:
+
+| Route ID | How it connects |
+| --- | --- |
+| `cloud-SERIAL` | Through Bambu Cloud using your saved account |
+| `lan-SERIAL` | Directly to the printer from Unraid using the WLAN access code |
+
+Ask for status or firmware through each ID to verify both routes. For a print, choose one ID. The server sends the job only through that route. LAN printing requires a model from `bambu lan` or the matching cloud serial/model settings. The model is optional for reads.
+
+SD listing and chamber snapshots use the LAN address with either ID. Which local services and commands work alongside cloud mode depends on the printer and firmware.
+
 ## More options
 
-To enable printing, set **Enable start_print** to `true`, apply the template and refresh ChatGPT's tools. Confirm your workspace permits write actions. For optional SD listing or camera access, configure the printer's LAN address and WLAN code with `bambu lan`. [Printer setup, supported models and troubleshooting](docs/operations.md)
+To enable printing, set **Enable start_print** to `true`, apply the template and refresh ChatGPT's tools. Confirm your workspace permits write actions. [Printer setup, supported models and troubleshooting](docs/operations.md)
 
 Keep one active container per tunnel ID. Reuse appdata when upgrading. The operations guide also covers local builds, Compose, secret rotation and the inherited Bambu code's licensing caveat for redistribution. [Operations and maintenance](docs/operations.md)

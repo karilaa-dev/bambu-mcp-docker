@@ -4,11 +4,10 @@ FROM base AS build
 WORKDIR /build
 ADD --checksum=sha256:2232fd3b120eadaa02e2b03d74ed938606d8decabb537a739a8adf1ce4379c37 https://codeload.github.com/dylansantwani/bambu-cloud-mcp/tar.gz/958e3f00b37d2853ba145d5e112aa910b4aa3d28 /tmp/bambu.tgz
 RUN tar xzf /tmp/bambu.tgz --strip-components=1 && npm ci --ignore-scripts --no-audit --no-fund
-COPY patches/cloud-login.patch /tmp/cloud-login.patch
-RUN apt-get update && apt-get install -y --no-install-recommends patch && patch --batch --fuzz=0 -p1 < /tmp/cloud-login.patch
-# This package uses cloud MQTT exclusively. Verify the broker before sending the account token.
-RUN grep -q 'rejectUnauthorized: false' src/mqtt-client.ts && sed -i 's/rejectUnauthorized: false/rejectUnauthorized: true/' src/mqtt-client.ts && \
-    npm run build -- --sourceMap false --declaration false --declarationMap false && npm prune --omit=dev --ignore-scripts --no-audit && \
+COPY patches/ /tmp/patches/
+RUN apt-get update && apt-get install -y --no-install-recommends patch && \
+    patch --batch --fuzz=0 -p1 < /tmp/patches/cloud-login.patch && patch --batch --fuzz=0 -p1 < /tmp/patches/printer-mqtt.patch
+RUN npm run build -- --sourceMap false --declaration false --declarationMap false && npm prune --omit=dev --ignore-scripts --no-audit && \
     rm dist/types.js dist/tools/signing.js dist/index.js
 
 FROM base AS tunnel
@@ -18,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 FROM base
 WORKDIR /opt/bambu
+ADD --chmod=0444 --checksum=sha256:36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0 https://raw.githubusercontent.com/bambulab/BambuStudio/0fb12db2029d38b100d9498c2af309c347a40946/resources/cert/printer.cer /opt/bambu/printer-ca.pem
 COPY --from=build /build/package.json /build/LICENSE /build/README.md ./
 COPY --from=build /build/dist ./dist
 COPY --from=build /build/node_modules ./node_modules

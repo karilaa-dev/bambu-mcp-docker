@@ -24,8 +24,9 @@ check() {
     if [ -z "${CONTROL_PLANE_API_KEY:-}" ]; then
         [ -f "$key" ] && [ -r "$key" ] && [ -s "$key" ] || fail 'Missing runtime key. Set the template key or run bambu tunnel-key.'
     fi
-    node -e 'try {const c=JSON.parse(require("fs").readFileSync(process.env.BAMBU_MCP_CONFIG_DIR+"/cloud.json")); if(c.username && c.accessToken && c.region) process.exit(0)} catch {} process.exit(1)' ||
-        fail 'Missing or invalid Bambu credentials. Run bambu login.'
+    node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { localPrinters } from "./local-printers.mjs";
+        const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length) process.exit(1)' ||
+        fail 'Missing or invalid Bambu credentials. Run bambu login or configure a printer with bambu lan.'
 }
 read_secret() {
     tty_required
@@ -39,7 +40,7 @@ read_secret() {
     printf '\n' >&2
     [ -n "$secret" ] || fail 'Empty input.'
 }
-usage='Commands: check | login | tunnel-key | lan SERIAL IPV4 | health | diagnose | status | serve'
+usage='Commands: check | login | tunnel-key | lan SERIAL IPV4 [MODEL] | health | diagnose | status | serve'
 case ${1:-help} in
     serve)
         # A stopped container has no Unraid console. Park for setup, then an explicit restart.
@@ -66,10 +67,11 @@ case ${1:-help} in
         echo 'Key saved. Restart the container to use it.'
         ;;
     lan)
-        [ "$#" = 3 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4'
+        [ "$#" = 3 ] || [ "$#" = 4 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4 [MODEL]'
         config_dir
         read_secret 'Printer WLAN access code'
-        printf '%s' "$secret" | node lan.mjs "$2" "$3"
+        shift
+        printf '%s' "$secret" | node lan.mjs "$@"
         ;;
     status|diagnose) exec node health.mjs diagnose ;;
     health) exec node health.mjs health ;;

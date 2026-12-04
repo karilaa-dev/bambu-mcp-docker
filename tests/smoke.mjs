@@ -57,8 +57,8 @@ test('MCP handshake, default tools and denied writes', async () => {
 });
 
 test('LAN and print opt-in advertise only the intended extra tools', async () => {
-  mkdirSync('/config/bambu', { recursive: true });
-  const lan = spawnSync('node', ['lan.mjs', 'TEST', '192.0.2.1'], { input: 'test1234' });
+  const env = { BAMBU_MCP_CONFIG_DIR: '/tmp/lan-catalog', NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' };
+  const lan = spawnSync('node', ['lan.mjs', 'TEST', '192.0.2.1'], { input: 'test1234', env: { ...process.env, ...env } });
   assert.equal(lan.status, 0);
   await withClient('true', async client => {
     const { tools } = await client.listTools();
@@ -69,7 +69,39 @@ test('LAN and print opt-in advertise only the intended extra tools', async () =>
     assert.equal(start.annotations.readOnlyHint, false);
     assert.deepEqual(start.inputSchema.required.sort(), ['file', 'path', 'printer']);
     assert.ok(!new RegExp(start.inputSchema.properties.printer.pattern).test('all'));
-  });
+    const blocked = await client.callTool({ name: 'start_print', arguments: { printer: 'lan-TEST', file: 'job.gcode', path: '/' } });
+    assert.match(blocked.content[0].text, /Set the printer model/);
+  }, env);
+});
+
+test('cloud and LAN routes coexist, fail independently and never retry a print on the other route', async () => {
+  const config = '/tmp/dual-printer';
+  const env = { BAMBU_MCP_CONFIG_DIR: config, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' };
+  const lan = spawnSync('node', ['lan.mjs', 'FIXTURE', '192.0.2.1', 'P1S'], { input: 'test1234', env: { ...process.env, ...env } });
+  assert.equal(lan.status, 0);
+  const check = spawnSync('bambu', ['check'], { env: { ...process.env, ...env, CONTROL_PLANE_API_KEY: 'offline-key' } });
+  assert.equal(check.status, 0, 'LAN setup alone should satisfy the local printer configuration check');
+  const routes = async client => JSON.parse((await client.callTool({ name: 'list_printers', arguments: {} })).content[0].text)
+    .map(row => row.id).sort();
+  await withClient('false', async client => assert.deepEqual(await routes(client), ['lan-FIXTURE']), env);
+  writeFileSync(config + '/cloud.json', JSON.stringify({ accessToken: 'fixture', username: 'u_fixture', region: 'US' }));
+  await withClient('true', async client => {
+    assert.deepEqual(await routes(client), ['cloud-FIXTURE', 'lan-FIXTURE']);
+    const invoke = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+    assert.equal(JSON.parse(await invoke('get_status', { printer: 'lan-FIXTURE', format: 'json' })).host, '192.0.2.1');
+    assert.equal(JSON.parse(await invoke('get_version', { printer: 'cloud-FIXTURE' })).host, 'us.mqtt.bambulab.com');
+    for (const args of [{}, { printer: 'all' }]) {
+      assert.equal(JSON.parse(await invoke('get_version', args)).host, 'us.mqtt.bambulab.com');
+    }
+    const start = (printer, file) => invoke('start_print', { printer, path: '/', file });
+    assert.match(await start('lan-FIXTURE', 'timeout.gcode'), /acknowledgement timeout/);
+    const cloud = JSON.parse(await start('cloud-FIXTURE', 'job.gcode'));
+    assert.equal(cloud.host, 'us.mqtt.bambulab.com');
+    assert.equal(cloud.starts, 2);
+    assert.equal(JSON.parse(await start('lan-FIXTURE', 'job.gcode')).host, '192.0.2.1');
+  }, env);
+  await withClient('false', async client => assert.deepEqual(await routes(client), ['lan-FIXTURE']), { ...env, TEST_DISCOVERY_DENIED: '1' });
+  await withClient('false', async client => assert.deepEqual(await routes(client), ['cloud-FIXTURE']), { ...env, TEST_LAN_DENIED: '1' });
 });
 
 async function checkPolling(key, keyEnv = {}) {

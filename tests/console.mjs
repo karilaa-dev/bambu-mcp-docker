@@ -57,3 +57,14 @@ test('blocked profile lookups allow local account ID entry after email login', a
   assert.ok(!transcript.includes('234567'));
   assert.ok(!transcript.includes('opaque-test-token'));
 });
+
+test('console LAN setup hides the WLAN code and saves the model per printer', async () => {
+  const config = '/tmp/console-lan';
+  const output = await terminal("bambu lan FIXTURE 192.0.2.1 'H2D Pro'", [['WLAN access code:', 'lan12345']], {
+    BAMBU_MCP_CONFIG_DIR: config,
+  });
+  assert.ok(!output.includes('lan12345'));
+  const path = config + '/cameras.json';
+  assert.deepEqual(JSON.parse(readFileSync(path)).FIXTURE, { ip: '192.0.2.1', model: 'H2D Pro', accessCode: 'lan12345' });
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+});
