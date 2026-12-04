@@ -15,12 +15,18 @@ const printer = z.string().regex(/^cloud-[A-Za-z0-9-]+$/).describe('One cloud pr
 const directory = z.string().regex(/^\/[^\r\n\0]*$/).refine(p => !p.split('/').includes('..'));
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
+let discoveryIssue = 'Connecting to Bambu Cloud. Try again shortly.';
 server.registerTool('list_printers', {
-  description: 'List cloud printers connected during account discovery.',
+  description: 'List printers connected through Bambu Cloud MQTT.',
   inputSchema: {}, annotations: readOnly,
-}, () => text(fleet.getAllPrinters().map(({ config, mqtt }) => ({
-  id: config.id, name: config.name, model: config.model, connected: mqtt.isConnected(),
-}))));
+}, () => {
+  if (!fleet.size && discoveryIssue) {
+    return { isError: true, content: [{ type: 'text', text: discoveryIssue }] };
+  }
+  return text(fleet.getAllPrinters().map(({ config, mqtt }) => ({
+    id: config.id, name: config.name, model: config.model, connected: mqtt.isConnected(),
+  })));
+});
 
 // Reuse the pinned upstream status handlers, including their input schemas.
 registerStatusTools({
@@ -78,6 +84,14 @@ if (process.env.ENABLE_START_PRINT === 'true') {
 
 await server.connect(new StdioServerTransport());
 syncCloudPrinters(fleet).then(result => {
-  if (result.error) console.error('Cloud discovery failed. Check login and outbound connectivity.');
-  else console.error(`Cloud discovery connected ${result.connected.length} of ${result.devices.length} printers.`);
-}).catch(() => console.error('Cloud discovery failed. Check login and restart.'));
+  if (!result.loggedIn) discoveryIssue = 'Missing Bambu login. Run bambu login in the container console, then restart.';
+  else if (result.error?.includes('HTTP 403')) discoveryIssue = 'Bambu denied printer discovery (HTTP 403). Set BAMBU_PRINTER_SERIAL to the serial of a printer bound to this account in the container settings.';
+  else if (result.error) discoveryIssue = 'Bambu printer discovery failed. Check the saved login, region and outbound HTTPS.';
+  else if (result.failed.length) discoveryIssue = 'Cloud MQTT connection failed for one or more printers. Check the printer serial, account binding, region and outbound TCP 8883.';
+  else discoveryIssue = '';
+  if (discoveryIssue) console.error(discoveryIssue);
+  console.error(`Cloud MQTT connected ${result.connected.length} of ${result.devices.length} printers.`);
+}).catch(() => {
+  discoveryIssue = 'Could not initialize cloud printers. Check container logs and appdata permissions, then restart.';
+  console.error(discoveryIssue);
+});

@@ -11,4 +11,6 @@
   <Config Name="OpenAI tunnel ID" Target="CONTROL_PLANE_TUNNEL_ID" Default="" Mode="" Description="Complete tunnel ID from Platform settings." Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="OpenAI runtime API key" Target="CONTROL_PLANE_API_KEY" Default="" Mode="" Description="Restricted key with Tunnels Read + Use. Leave blank to use bambu tunnel-key. A template key is stored in Unraid settings and visible through Docker inspection." Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Enable start_print" Target="ENABLE_START_PRINT" Default="false" Mode="" Description="Use true to register the single-printer start tool." Type="Variable" Display="always" Required="true" Mask="false">false</Config>
+  <Config Name="Cloud printer serial" Target="BAMBU_PRINTER_SERIAL" Default="" Mode="" Description="Optional. Connect just this account-bound printer via cloud MQTT. Leave blank to discover all printers." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Cloud printer model" Target="BAMBU_PRINTER_MODEL" Default="" Mode="" Description="Model name such as P1S or H2D. Required when using a serial with start_print enabled." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

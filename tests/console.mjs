@@ -50,8 +50,10 @@ test('blocked profile lookups allow local account ID entry after email login', a
   const transcript = await terminal('bambu login', [
     ['Region [US]/China:', ''], ['account email:', 'user@example.invalid'], ['Choose [1]:', '1'],
     ['Enter the emailed code:', '234567'], ['blank to cancel):', '98765'],
-  ], { TEST_PROFILE_DENIED: '1' });
+  ], { TEST_PROFILE_DENIED: '1', TEST_DISCOVERY_DENIED: '1' });
   assert.equal(JSON.parse(readFileSync('/config/bambu/cloud.json')).username, 'u_98765');
+  assert.match(transcript, /HTTP 403.*BAMBU_PRINTER_SERIAL/);
+  assert.ok(!transcript.includes('<html>'));
   assert.ok(!transcript.includes('234567'));
   assert.ok(!transcript.includes('opaque-test-token'));
 });

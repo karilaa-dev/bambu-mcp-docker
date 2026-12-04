@@ -1,5 +1,14 @@
 --- a/src/bambu-cloud.ts
 +++ b/src/bambu-cloud.ts
+@@ -55,7 +55,7 @@
+ export interface CloudDevice {
+   dev_id: string;
+   name: string;
+-  online: boolean;
++  online?: boolean;
+   model?: string;
+   productName?: string;
+ }
 @@ -235,30 +235,22 @@
    accessToken: string,
    region?: string,
@@ -45,6 +54,23 @@
  }
 
  /** List printers bound to the account. */
+@@ -270,10 +262,14 @@
+     method: "GET",
+     headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` },
+   });
+-  const text = await res.text();
+   if (!res.ok) {
+-    throw new Error(`listDevices HTTP ${res.status}: ${text.slice(0, 160)}`);
++    await res.body?.cancel();
++    if (res.status === 403) {
++      throw new Error("Bambu denied printer discovery (HTTP 403). Set BAMBU_PRINTER_SERIAL to the serial of a printer bound to this account in the container settings.");
++    }
++    throw new Error(`Bambu printer discovery returned HTTP ${res.status}.`);
+   }
++  const text = await res.text();
+   let data: any = null;
+   try {
+     data = JSON.parse(text);
 --- a/src/login-cli.ts
 +++ b/src/login-cli.ts
 @@ -72,7 +72,7 @@
@@ -92,3 +118,37 @@
      }
    }
    console.log(`  MQTT user: ${result.username}`);
+@@ -126,6 +131,10 @@
+     console.log(`  Token expires: ${new Date(result.expiresAt * 1000).toLocaleString()}`);
+   }
+
++  if (process.env.BAMBU_PRINTER_SERIAL) {
++    console.log("Restart the container to connect the configured printer over Bambu Cloud MQTT.");
++    return;
++  }
+   console.log("\nDiscovering printers on your account...");
+   try {
+     const devices = await listDevices(result.accessToken, region);
+@@ -138,7 +147,7 @@
+         );
+       }
+       console.log(
+-        "\nThe MCP server will auto-connect these on next start. In Claude, you can also run the `sync_cloud_printers` tool.",
++        "\nRestart the container to connect these printers over Bambu Cloud MQTT.",
+       );
+     }
+   } catch (e: any) {
+--- a/src/tools/cloud.ts
++++ b/src/tools/cloud.ts
+@@ -69,7 +69,10 @@
+
+   let devices: CloudDevice[];
+   try {
+-    devices = await listDevices(creds.accessToken, creds.region);
++    const serial = process.env.BAMBU_PRINTER_SERIAL;
++    devices = serial
++      ? [{ dev_id: serial, name: serial, model: process.env.BAMBU_PRINTER_MODEL || undefined }]
++      : await listDevices(creds.accessToken, creds.region);
+   } catch (e: any) {
+     return {
+       loggedIn: true,

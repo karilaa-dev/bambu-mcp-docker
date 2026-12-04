@@ -16,6 +16,9 @@ globalThis.fetch = async (url, init) => {
   if (path === '/api/sign-in/tfa' && body.tfaKey === 'challenge' && body.tfaCode === '123456') {
     return new Response(null, { headers: { 'Set-Cookie': 'token=' + token + ';' } });
   }
-  if (path.endsWith('/user/bind')) return Response.json({ devices: [] });
+  if (path.endsWith('/user/bind')) {
+    if (process.env.TEST_DISCOVERY_DENIED) return new Response('<html>blocked</html>', { status: 403 });
+    return Response.json({ devices: [] });
+  }
   throw new Error('Unexpected mock login request');
 };

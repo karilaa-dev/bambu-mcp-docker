@@ -17,10 +17,17 @@ function cli(...args) {
 test('first start is private, noninteractive and unready', () => {
   assert.notEqual(process.getuid(), 0);
   assert.ok(existsSync('/etc/ssl/certs/ca-certificates.crt'));
+  const help = cli();
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Commands:.*diagnose/);
+  assert.equal(cli('help').stdout, help.stdout);
   assert.match(cli('check').stderr, /runtime key/);
   assert.match(cli('tunnel-key').stderr, /interactive console/);
   assert.match(cli('login').stderr, /interactive console/);
-  assert.equal(cli('health').status, 1);
+  const health = cli('health');
+  assert.equal(health.status, 1);
+  assert.match(health.stderr, /restart bambu-mcp/);
+  assert.equal(cli('status').stderr, health.stderr);
   assert.ok(!existsSync('/config/runtime-key'));
 });
 
@@ -41,7 +48,8 @@ test('MCP handshake, default tools and denied writes', async () => {
     assert.deepEqual(tools.map(t => t.name).sort(), ['get_status', 'get_version', 'list_printers']);
     assert.ok(tools.every(t => t.annotations.readOnlyHint));
     const printers = await client.callTool({ name: 'list_printers', arguments: {} });
-    assert.deepEqual(JSON.parse(printers.content[0].text), []);
+    assert.equal(printers.isError, true);
+    assert.match(printers.content[0].text, /bambu login/);
     const denied = await client.callTool({ name: 'start_print', arguments: {} });
     assert.equal(denied.isError, true);
     assert.match(denied.content[0].text, /not found/i);
@@ -71,11 +79,16 @@ async function checkPolling(key, keyEnv = {}) {
   assert.equal(cli('check').status, 0);
   let accept = true;
   let polls = 0;
+  let firstPoll;
   const http = createServer((req, res) => {
     if (req.headers.authorization !== 'Bearer ' + key || !accept) {
       res.writeHead(401).end();
     } else if (req.url.split('?')[0] === '/v1/tunnels/' + id + '/poll') {
       polls++;
+      if (polls === 1) {
+        firstPoll = res;
+        return;
+      }
       setTimeout(() => res.writeHead(204).end(), 100);
     } else {
       res.setHeader('Content-Type', 'application/json');
@@ -105,7 +118,17 @@ async function checkPolling(key, keyEnv = {}) {
     return (await once(p, 'exit'))[0];
   }
   try {
+    await until(() => Boolean(firstPoll));
+    const pending = cli('health');
+    assert.equal(pending.status, 1);
+    assert.match(pending.stderr, /first control-plane poll is in progress/);
+    firstPoll.writeHead(204).end();
     await until(async () => polls > 0 && await probe() === 0);
+    const status = spawn('bambu', ['status']);
+    let report = '';
+    status.stdout.on('data', chunk => report += chunk);
+    assert.equal((await once(status, 'exit'))[0], 0);
+    assert.equal(JSON.parse(report).polling.status, 'ok');
     accept = false;
     await until(async () => await probe() === 1);
     assert.ok(!log.includes(key), 'runtime key appeared in log');
@@ -146,4 +169,51 @@ test('one SD-file request reaches the stub printer with the selected plate and m
       assert.equal((await start(invalid)).isError, true);
     }
   }, { BAMBU_MCP_CONFIG_DIR: config, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' });
+});
+
+test('discovery denial and direct serial selection use separate cloud paths', async () => {
+  const config = '/tmp/manual-cloud-fixture';
+  mkdirSync(config);
+  writeFileSync(config + '/cloud.json', JSON.stringify({ accessToken: 'fixture', username: 'u_fixture', region: 'China' }));
+  const env = { BAMBU_MCP_CONFIG_DIR: config, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' };
+  const list = client => client.callTool({ name: 'list_printers', arguments: {} });
+  await withClient('false', async client => {
+    const reply = await list(client);
+    assert.deepEqual(JSON.parse(reply.content[0].text), []);
+  }, { ...env, TEST_NO_DEVICES: '1' });
+  await withClient('false', async client => {
+    const reply = await list(client);
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, /HTTP 403.*BAMBU_PRINTER_SERIAL/);
+  }, { ...env, TEST_DISCOVERY_DENIED: '1' });
+  const direct = { ...env, BAMBU_PRINTER_SERIAL: 'TESTSERIAL', BAMBU_PRINTER_MODEL: 'H2D' };
+  await withClient('false', async client => {
+    const reply = await list(client);
+    const [printer] = JSON.parse(reply.content[0].text);
+    assert.equal(printer.id, 'cloud-TESTSERIAL');
+    assert.equal(printer.model, 'H2D');
+    assert.equal(printer.connected, true);
+  }, direct);
+  await withClient('false', async client => {
+    const reply = await list(client);
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, /Cloud MQTT connection failed/);
+  }, { ...direct, TEST_MQTT_DENIED: '1' });
+});
+
+test('check rejects invalid serials and requires a model for manual printing', () => {
+  const config = '/tmp/manual-check-fixture';
+  mkdirSync(config);
+  writeFileSync(config + '/cloud.json', JSON.stringify({ accessToken: 'fixture', username: 'u_fixture', region: 'US' }));
+  const check = extra => spawnSync('bambu', ['check'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, BAMBU_MCP_CONFIG_DIR: config, CONTROL_PLANE_API_KEY: 'fixture',
+      BAMBU_PRINTER_SERIAL: 'TESTSERIAL', ENABLE_START_PRINT: 'true', ...extra,
+    },
+  });
+  assert.match(check({ BAMBU_PRINTER_SERIAL: '+' }).stderr, /letters and digits/);
+  assert.match(check({}).stderr, /Set BAMBU_PRINTER_MODEL/);
+  assert.equal(check({ BAMBU_PRINTER_MODEL: 'H2D' }).status, 0);
+  assert.equal(check({ ENABLE_START_PRINT: 'false' }).status, 0);
 });

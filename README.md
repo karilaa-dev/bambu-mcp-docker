@@ -49,7 +49,7 @@ exit
 
 If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
 
-Restart the container from the Unraid Docker tab. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
+After `bambu check` passes on first setup, restart `bambu-mcp` from the Unraid **Docker** tab so the tunnel runtime starts. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
 
 ### Find your Bambu account ID
 
@@ -68,15 +68,21 @@ If several numeric folders appear, open `BambuStudio.conf` in the configuration 
 
 ## 4. Verify and connect ChatGPT
 
-1. After the first control-plane poll, run this in the Unraid host terminal.
+1. After restarting, check tunnel readiness from the Unraid host terminal.
 
    ```sh
    docker exec bambu-mcp bambu diagnose
    ```
 
-   Confirm `ready: true`, `polling.status: "ok"`, and `mcp.details.child_state: "running"`.
+   After the first successful poll, look for `ready: true`, `polling.status: "ok"`, and `mcp.details.child_state: "running"`. In the container console, `bambu status` shows the same report.
 2. In **ChatGPT web → Plugins → Add custom MCP server**, choose **Tunnel**, select the same tunnel ID, choose **No authentication**, review access and install the plugin. The runtime key authenticates the container to OpenAI. [ChatGPT custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server)
-3. In a chat with the plugin enabled, ask it to **list my connected printers** and **get the status of one printer** to confirm end-to-end tool discovery and Bambu Cloud connectivity.
+3. Verify printer access in a chat with the plugin enabled. Ask ChatGPT to list your printers (`list_printers`) and read the current temperatures on one printer (`get_status`).
+
+### If login succeeds but printer discovery returns HTTP 403
+
+Keep your saved login. Update the container image, then open **Docker → bambu-mcp → Edit**. Enter the serial from your printer’s label in **Cloud printer serial** (`BAMBU_PRINTER_SERIAL`). On an existing template, add it as a **Variable** if the field is missing.
+
+If you enabled `start_print`, also set **Cloud printer model** (`BAMBU_PRINTER_MODEL`) to the actual model, such as `H2D` or `P1S`. Click **Apply**. The container uses your saved Bambu account to connect to that one printer over cloud MQTT. Leave the serial blank to discover all account printers automatically.
 
 ## More options
 
