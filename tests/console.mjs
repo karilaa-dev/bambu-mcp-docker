@@ -4,10 +4,10 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, statSync } from 'node:fs';
 
-async function terminal(command, prompts) {
+async function terminal(command, prompts, env = {}) {
   const child = spawn('script', ['-qefc', command, '/dev/null'], {
     timeout: 8000,
-    env: { ...process.env, NODE_OPTIONS: '--import=/tests/login-fixture.mjs' },
+    env: { ...process.env, NODE_OPTIONS: '--import=/tests/login-fixture.mjs', ...env },
   });
   let transcript = '';
   let pending = '';
@@ -40,8 +40,18 @@ test('console file-key setup and both upstream login challenge paths', async () 
     assert.ok(!output.includes('dummy-password'));
     const path = '/config/bambu/cloud.json';
     const credentials = JSON.parse(readFileSync(path));
-    assert.equal(credentials.username, 'u_fixture');
+    assert.equal(credentials.username, method === '1' ? 'u_12345' : 'u_fixture');
     assert.equal(credentials.password, undefined);
     assert.equal(statSync(path).mode & 0o777, 0o600);
   }
+});
+
+test('blocked profile lookups allow local account ID entry after email login', async () => {
+  const transcript = await terminal('bambu login', [
+    ['Region [US]/China:', ''], ['account email:', 'user@example.invalid'], ['Choose [1]:', '1'],
+    ['Enter the emailed code:', '234567'], ['blank to cancel):', '98765'],
+  ], { TEST_PROFILE_DENIED: '1' });
+  assert.equal(JSON.parse(readFileSync('/config/bambu/cloud.json')).username, 'u_98765');
+  assert.ok(!transcript.includes('234567'));
+  assert.ok(!transcript.includes('opaque-test-token'));
 });

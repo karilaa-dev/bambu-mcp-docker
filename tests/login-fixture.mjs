@@ -7,7 +7,12 @@ globalThis.fetch = async (url, init) => {
   if (path.endsWith('/user/login') && body.password === 'dummy-password') {
     return Response.json({ loginType: 'tfa', tfaKey: 'challenge' });
   }
-  if (path.endsWith('/user/login') && body.code === '234567') return Response.json({ accessToken: token });
+  if (path.endsWith('/user/login') && body.code === '234567') return Response.json({ accessToken: 'opaque-test-token' });
+  if (path.endsWith('/my/preference')) return new Response('<html>denied</html>', { status: 403 });
+  if (path.endsWith('/my/profile') && init.headers.Authorization === 'Bearer opaque-test-token') {
+    if (process.env.TEST_PROFILE_DENIED) return new Response(null, { status: 403 });
+    return Response.json({ uid: 12345 });
+  }
   if (path === '/api/sign-in/tfa' && body.tfaKey === 'challenge' && body.tfaCode === '123456') {
     return new Response(null, { headers: { 'Set-Cookie': 'token=' + token + ';' } });
   }

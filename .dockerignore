@@ -1,5 +1,7 @@
 **
 !Dockerfile
+!patches/
+!patches/cloud-login.patch
 !app/
 !app/*.mjs
 !bin/

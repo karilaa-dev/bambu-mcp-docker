@@ -1,0 +1,94 @@
+--- a/src/bambu-cloud.ts
++++ b/src/bambu-cloud.ts
+@@ -235,30 +235,22 @@
+   accessToken: string,
+   region?: string,
+ ): Promise<string> {
+-  const res = await fetch(
+-    `${apiHost(region)}/v1/design-user-service/my/preference`,
+-    {
+-      method: "GET",
+-      headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` },
+-    },
+-  );
+-  const text = await res.text();
+-  if (!res.ok) {
+-    throw new Error(`profile lookup HTTP ${res.status}: ${text.slice(0, 160)}`);
+-  }
+-  let data: any = null;
+-  try {
+-    data = JSON.parse(text);
+-  } catch {
+-    throw new Error("profile lookup returned non-JSON.");
+-  }
+-  const uid = data?.uid ?? data?.userId ?? data?.user_id ?? data?.uidStr;
+-  if (uid == null || uid === "") {
+-    throw new Error(
+-      `profile response had no uid (keys: ${Object.keys(data || {}).slice(0, 12).join(", ")})`,
++  for (const endpoint of ["preference", "profile"]) {
++    const res = await fetch(
++      `${apiHost(region)}/v1/design-user-service/my/${endpoint}`,
++      { headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` } },
+     );
++    if (!res.ok) {
++      await res.body?.cancel();
++      continue;
++    }
++    const data = await res.json().catch(() => null);
++    const uid = data?.uid ?? data?.userId ?? data?.user_id ?? data?.uidStr;
++    if ((typeof uid === "string" || Number.isSafeInteger(uid)) && /^[0-9]+$/.test(String(uid))) {
++      return `u_${uid}`;
++    }
+   }
+-  return `u_${uid}`;
++  throw new Error("Bambu did not return a numeric account ID.");
+ }
+
+ /** List printers bound to the account. */
+--- a/src/login-cli.ts
++++ b/src/login-cli.ts
+@@ -72,7 +72,7 @@
+       console.log(`(Could not auto-request a code: ${e.message})`);
+       console.log("Check your inbox anyway — Bambu may have sent one.");
+     }
+-    const code = await ask("Enter the emailed code: ");
++    const code = await ask("Enter the emailed code: ", true);
+     result = await loginWithCode(email, code, region);
+   }
+
+@@ -85,11 +85,11 @@
+       console.log(`(Could not auto-request a code: ${e.message})`);
+       console.log("Bambu may have emailed one anyway — check your inbox.");
+     }
+-    const code = await ask("Enter the emailed code: ");
++    const code = await ask("Enter the emailed code: ", true);
+     result = await loginWithCode(email, code, region);
+   } else if (result.status === "tfa") {
+     console.log("Account has two-factor (authenticator app) enabled.");
+-    const code = await ask("Enter your 6-digit 2FA code: ");
++    const code = await ask("Enter your 6-digit 2FA code: ", true);
+     result = await loginWithTfa(result.tfaKey!, code);
+   }
+
+@@ -102,11 +102,16 @@
+   if (!result.username) {
+     try {
+       result.username = await getAccountUsername(result.accessToken, region);
+-    } catch (e: any) {
+-      console.error(
+-        `\nLogged in, but could not resolve your MQTT user id: ${e.message}`,
+-      );
+-      process.exit(1);
++    } catch {
++      console.error("Signed in. Bambu could not supply your account ID automatically.");
++      console.error("In Bambu Studio signed in to this account, open the configuration folder.");
++      console.error("Use the numeric folder name under user/ for this account.");
++      const uid = await ask("Bambu account ID (blank to cancel): ");
++      if (!/^\d+$/.test(uid)) {
++        console.error("Login cancelled. No credentials were changed.");
++        process.exit(1);
++      }
++      result.username = `u_${uid}`;
+     }
+   }
+   console.log(`  MQTT user: ${result.username}`);

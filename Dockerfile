@@ -4,6 +4,8 @@ FROM base AS build
 WORKDIR /build
 ADD --checksum=sha256:2232fd3b120eadaa02e2b03d74ed938606d8decabb537a739a8adf1ce4379c37 https://codeload.github.com/dylansantwani/bambu-cloud-mcp/tar.gz/958e3f00b37d2853ba145d5e112aa910b4aa3d28 /tmp/bambu.tgz
 RUN tar xzf /tmp/bambu.tgz --strip-components=1 && npm ci --ignore-scripts --no-audit --no-fund
+COPY patches/cloud-login.patch /tmp/cloud-login.patch
+RUN apt-get update && apt-get install -y --no-install-recommends patch && patch --batch --fuzz=0 -p1 < /tmp/cloud-login.patch
 # This package uses cloud MQTT exclusively. Verify the broker before sending the account token.
 RUN grep -q 'rejectUnauthorized: false' src/mqtt-client.ts && sed -i 's/rejectUnauthorized: false/rejectUnauthorized: true/' src/mqtt-client.ts && \
     npm run build -- --sourceMap false --declaration false --declarationMap false && npm prune --omit=dev --ignore-scripts --no-audit && \
