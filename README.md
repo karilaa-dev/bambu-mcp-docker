@@ -18,7 +18,9 @@ Use the generated `my-bambu-mcp.xml`. Its Repository field already points to the
 * **Tagged release.** Download `my-bambu-mcp.xml` from the corresponding **GitHub Release** (or the run's `unraid-template` Actions artifact).
 * **Manual publish run.** Download the `unraid-template` Actions artifact from the workflow run and unzip `my-bambu-mcp.xml`.
 
-For the first publish from your GitHub repository, open **Actions → Container → Run workflow**, select **Publish the tested image and Unraid template**, then run it. The workflow must be on the default branch for manual dispatch.
+Every tested push to `main` publishes a commit-tagged image and template. Set the Unraid **Repository** tag to `:main` to follow the branch, or `:latest` to follow the highest stable release (for example, `v1.0.0`). Leave the generated tag in place to stay on that build.
+
+To publish a build manually, open **Actions → Container → Run workflow**, select **Publish the tested image and Unraid template**, then run it. The workflow must be on the default branch for manual dispatch.
 
 ## 3. Install on Unraid
 

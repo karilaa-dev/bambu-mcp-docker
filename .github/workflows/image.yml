@@ -29,7 +29,7 @@ jobs:
       - name: Prepare Unraid template
         id: template
         env:
-          PUBLISH: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish == true }}
+          PUBLISH: ${{ (github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || inputs.publish == true }}
         run: |
           tag=sha-${GITHUB_SHA::12}
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -68,6 +68,9 @@ jobs:
 
   publish:
     needs: test
+    concurrency:
+      group: ghcr-publish
+      queue: max
     if: needs.test.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -85,6 +88,28 @@ jobs:
           docker load -i image.tar.gz
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$REGISTRY_IMAGE"
+      - name: Update the main or latest image tag
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_IMAGE: ${{ needs.test.outputs.image }}
+        run: |
+          stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            [[ "$head" == "$GITHUB_SHA" ]] || exit 0
+            alias_tag=main
+          elif [[ "$GITHUB_REF_NAME" =~ $stable ]]; then
+            highest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' |
+              grep -E "$stable" | sort -V | tail -1)
+            [[ "$highest" == "$GITHUB_REF_NAME" ]] || exit 0
+            alias_tag=latest
+          else
+            exit 0
+          fi
+          alias_image="${REGISTRY_IMAGE%:*}:$alias_tag"
+          docker tag "$REGISTRY_IMAGE" "$alias_image"
+          docker push "$alias_image"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unraid-template

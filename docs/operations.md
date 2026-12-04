@@ -149,8 +149,9 @@ The smoke suite uses disposable appdata, synthetic credentials, mock login and p
 
 ### GitHub Actions CI and publishing
 
-* **Branch pushes and pull requests:** Run validation and the offline smoke suite only. No GHCR package or release is published.
-* **Pushed release tags:** Use a Docker-compatible `v*` tag such as `v1.0.0`. After tests pass, the `publish` job pushes the tested image to GHCR under the release tag and uploads a generated installable `my-bambu-mcp.xml` (rendered by `unraid/render-template.py` with that exact GHCR tag) in the `unraid-template` Actions artifact. The `release` job then attaches `my-bambu-mcp.xml` to the corresponding GitHub Release (creating the release if missing).
+* **Pushes to other branches and pull requests:** Run validation and the offline smoke suite only. No GHCR package or release is published.
+* **Pushes to `main`:** Each passing push publishes `sha-<12-char-sha>` and a matching template. The current branch head also updates `:main`.
+* **Pushed release tags:** Use a Docker-compatible `v*` tag such as `v1.0.0`. After tests pass, the `publish` job pushes the tested image to GHCR under the release tag and uploads a generated installable `my-bambu-mcp.xml` (rendered by `unraid/render-template.py` with that exact GHCR tag) in the `unraid-template` Actions artifact. The highest stable `vMAJOR.MINOR.PATCH` Git tag also publishes `:latest`. Prereleases and backfilled older versions keep their version tags. The `release` job then attaches `my-bambu-mcp.xml` to the corresponding GitHub Release (creating the release if missing).
 * **Manual publish runs (`workflow_dispatch` with `publish` enabled):** After tests pass, publishes the tested image to GHCR under a commit-specific tag (`sha-<12-char-sha>`) and uploads the matching generated `my-bambu-mcp.xml` in the `unraid-template` Actions artifact.
 
 ## Reference links
