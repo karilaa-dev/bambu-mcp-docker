@@ -158,10 +158,10 @@
 +      process.on("SIGINT", onAbort);
 +      process.on("SIGTERM", onAbort);
 +      process.on("SIGHUP", onAbort);
-+      process.stdout.write(question);
 +      process.stdin.setRawMode(true);
 +      process.stdin.resume();
 +      process.stdin.on("data", onData);
++      process.stdout.write(question);
 +    });
 +  }
    const mutable = new Writable({

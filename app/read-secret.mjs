@@ -82,7 +82,7 @@ function onData(chunk) {
 process.on('SIGINT', onAbort);
 process.on('SIGTERM', onAbort);
 process.on('SIGHUP', onAbort);
-process.stderr.write(`${prompt}: `);
 process.stdin.setRawMode(true);
 process.stdin.resume();
 process.stdin.on('data', onData);
+process.stderr.write(`${prompt}: `);
