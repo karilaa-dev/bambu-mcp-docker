@@ -9,41 +9,62 @@ import { listFiles } from './dist/ftp-client.js';
 import { captureFrame } from './dist/camera-client.js';
 
 const server = new McpServer({ name: 'bambu-cloud', version: '2.0.0' });
+const local = new Map(localPrinters());
 class PrinterFleet extends FleetManager {
+  serials() {
+    const serials = new Set(local.keys());
+    for (const { config } of this.getAllPrinters()) serials.add(config.serialNumber);
+    return [...serials].sort();
+  }
+
+  preferred(serial) {
+    const cloud = this.getPrinter(`cloud-${serial}`);
+    if (cloud?.mqtt.isConnected()) return cloud;
+    const lan = this.getPrinter(`lan-${serial}`);
+    if (lan?.mqtt.isConnected()) return lan;
+  }
+
   resolvePrinters(id) {
-    if (id && id !== 'all') return super.resolvePrinters(id);
-    // A read for "all" or an implicit single printer should query each device once.
-    const routes = new Map();
-    for (const route of this.getAllPrinters()) {
-      const serial = route.config.serialNumber;
-      const selected = routes.get(serial);
-      if (!selected || (route.mqtt.isConnected() && (!selected.mqtt.isConnected() || route.config.mode === 'cloud'))) {
-        routes.set(serial, route);
-      }
+    if (id?.startsWith('printer-')) {
+      const target = this.preferred(id.slice('printer-'.length));
+      if (!target) throw new Error(`No connected MQTT route for ${id}. Check list_printers and the container logs.`);
+      return [target];
     }
-    if (routes.size && (id === 'all' || routes.size === 1)) return [...routes.values()];
-    return super.resolvePrinters(id);
+    if (id && id !== 'all') return super.resolvePrinters(id);
+    const serials = this.serials();
+    if (!id && serials.length > 1) throw new Error("Multiple printers configured. Specify a printer ID from list_printers or use 'all'.");
+    const targets = serials.map(serial => this.preferred(serial)).filter(Boolean);
+    if (!targets.length) throw new Error('No connected MQTT routes. Check list_printers and the container logs.');
+    return targets;
   }
 }
 const fleet = new PrinterFleet();
-const local = new Map(localPrinters());
 const readOnly = { readOnlyHint: true };
-const printer = z.string().regex(/^(cloud|lan)-[A-Za-z0-9-]+$/).describe('One route ID, cloud-SERIAL or lan-SERIAL');
+const printer = z.string().regex(/^(printer|cloud|lan)-[A-Za-z0-9-]+$/).describe('One printer ID from list_printers');
 const directory = z.string().regex(/^\/[^\r\n\0]*$/).refine(p => !p.split('/').includes('..'));
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
 let discoveryIssue = 'Connecting to Bambu Cloud. Try again shortly.';
 const lanIssues = new Map();
 server.registerTool('list_printers', {
-  description: 'List MQTT routes. cloud-SERIAL and lan-SERIAL with the same serial reach the same physical printer.',
+  description: 'List each printer once. Use its ID for all tools. transport identifies the preferred connected MQTT route. lan_configured means local access is configured for file and camera requests.',
   inputSchema: {}, annotations: readOnly,
 }, () => {
-  if (!fleet.size && (discoveryIssue || lanIssues.size)) {
-    return { isError: true, content: [{ type: 'text', text: [discoveryIssue, ...lanIssues.values()].filter(Boolean).join('\n') }] };
+  const serials = fleet.serials();
+  if (!serials.length && discoveryIssue) {
+    return { isError: true, content: [{ type: 'text', text: discoveryIssue }] };
   }
-  return text(fleet.getAllPrinters().map(({ config, mqtt }) => ({
-    id: config.id, name: config.name, model: config.model, transport: config.mode, connected: mqtt.isConnected(),
-  })));
+  return text(serials.map(serial => {
+    const cloud = fleet.getPrinter(`cloud-${serial}`);
+    const route = fleet.preferred(serial);
+    const entry = {
+      id: `printer-${serial}`, name: cloud?.config.name?.replace(/ \(cloud\)$/, '') || serial,
+      model: cloud?.config.model ?? local.get(serial)?.model ?? route?.config.model,
+      transport: route?.config.mode ?? null, connected: Boolean(route), lan_configured: local.has(serial),
+    };
+    if (!route) entry.mqtt_issue = [discoveryIssue, lanIssues.get(`lan-${serial}`)].filter(Boolean).join(' ') || 'MQTT disconnected.';
+    return entry;
+  }));
 });
 
 // Reuse the pinned upstream status handlers, including their input schemas.
@@ -79,7 +100,7 @@ if (local.size) {
 
 if (process.env.ENABLE_START_PRINT === 'true') {
   server.registerTool('start_print', {
-    description: 'Start an existing sliced SD file using exactly one MQTT route. Never repeat through another route after a timeout. For 3MF supply plate and AMS mapping.',
+    description: 'Start an existing sliced SD file on one printer. Prefer cloud MQTT, otherwise use connected LAN MQTT. Never repeat after a timeout. For 3MF supply plate and AMS mapping.',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     inputSchema: {
       printer, path: directory,

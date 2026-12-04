@@ -39,7 +39,7 @@ Keep your existing `/boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.x
 
 ## 3. Sign in to Bambu or configure LAN
 
-On first start, the container waits for setup until an OpenAI runtime key (from the template or `bambu tunnel-key`) and at least one Bambu route are configured. For Bambu Cloud access—or cloud and local routes together—open **bambu-mcp → Console** and sign in with your Bambu Handy account:
+On first start, the container waits for setup until an OpenAI runtime key (from the template or `bambu tunnel-key`) and at least one Bambu route are configured. For the default hybrid setup (or cloud-only access), keep the printer in normal cloud mode, open **bambu-mcp → Console**, and sign in with your Bambu Handy account:
 
 ```sh
 bambu login
@@ -47,7 +47,7 @@ bambu check
 exit
 ```
 
-If you only want local LAN access, local printer credentials saved with `bambu lan` (see [Cloud and local routes](#cloud-and-local-routes)) can suffice without `bambu login`; the OpenAI tunnel and runtime key are still required. If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
+To add LAN features or run LAN-only without `bambu login`, configure the printer with `bambu lan` (see [Cloud and local routes](#cloud-and-local-routes)); the OpenAI tunnel and runtime key are still required. If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
 
 After `bambu check` passes on first setup, restart `bambu-mcp` from the Unraid **Docker** tab so the tunnel runtime starts. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
 
@@ -86,22 +86,26 @@ If you enabled `start_print`, also set **Cloud printer model** (`BAMBU_PRINTER_M
 
 ## Cloud and local routes
 
-Keep your printer in cloud mode for dual access. In **bambu-mcp → Console**, enter the printer’s serial, LAN IPv4 address, and model. The console prompts for the WLAN access code.
+Hybrid mode is automatic. Keep the printer in normal cloud mode and keep your existing Bambu login. In **bambu-mcp → Console**, add the same printer by serial and LAN IP, then enter its WLAN access code when prompted.
 
 ```sh
 bambu lan YOUR_SERIAL 192.168.1.50 P1S
 ```
 
-Restart the container, refresh the tools in ChatGPT, and call `list_printers`. When both connections succeed, the same printer has two route IDs:
+Restart the container and refresh the tools in ChatGPT. Existing cloud and LAN settings carry over on update. You can also use either connection on its own.
 
-| Route ID | How it connects |
+`list_printers` shows each printer once, including locally configured printers whose MQTT connection is down.
+
+| Field | Meaning |
 | --- | --- |
-| `cloud-SERIAL` | Through Bambu Cloud using your saved account |
-| `lan-SERIAL` | Directly to the printer from Unraid using the WLAN access code |
+| `id` | Stable `printer-SERIAL` ID for `get_status`, `get_version`, opt-in `start_print`, `list_files`, and `get_camera_frame` |
+| `connected` | Whether an MQTT route is currently connected |
+| `transport` | Selected MQTT route (`cloud`, `lan`, or `null` when disconnected) |
+| `lan_configured` | Whether an IP and WLAN access code are saved |
 
-Ask for status or firmware through each ID to verify both routes. For a print, choose one ID. The server sends the job only through that route. LAN printing requires a model from `bambu lan` or the matching cloud serial/model settings. The model is optional for reads.
+Status, firmware, and print requests use cloud MQTT when connected. Otherwise they use connected LAN MQTT. The server sends a print once, even if its acknowledgment times out. LAN printing requires a model from `bambu lan SERIAL IPV4 MODEL` (or matching `BAMBU_PRINTER_SERIAL`/`BAMBU_PRINTER_MODEL`); the model is optional for reads.
 
-SD listing and chamber snapshots use the LAN address with either ID. Which local services and commands work alongside cloud mode depends on the printer and firmware.
+Existing `cloud-SERIAL` and `lan-SERIAL` IDs are still accepted as explicit MQTT route overrides. File browsing (`list_files`) and supported chamber camera snapshots (`get_camera_frame`) always use the configured LAN address. Which local services and commands work alongside cloud mode depends on the printer and firmware.
 
 ## More options
 

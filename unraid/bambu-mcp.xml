@@ -5,7 +5,7 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Access Bambu printers over cloud and LAN through an outbound OpenAI tunnel. In Console use bambu login for cloud and bambu lan SERIAL IPV4 MODEL for local access, then restart.</Overview>
+  <Overview>Hybrid Bambu access through an outbound OpenAI tunnel. Each printer uses cloud-first control and local SD and camera access. In Console use bambu login for cloud and bambu lan SERIAL IPV4 MODEL for local access, then restart.</Overview>
   <ExtraParams>--user 99:100 --init --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --restart=unless-stopped</ExtraParams>
   <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Persistent settings and credentials. The container needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
   <Config Name="OpenAI tunnel ID" Target="CONTROL_PLANE_TUNNEL_ID" Default="" Mode="" Description="Complete tunnel ID from Platform settings." Type="Variable" Display="always" Required="true" Mask="false"></Config>

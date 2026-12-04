@@ -74,10 +74,10 @@ Enter your GitHub username and a classic personal access token with `read:packag
 
 Set `ENABLE_START_PRINT=true` in the Unraid template or Compose environment. Apply the template (or run `docker compose up -d --no-build --force-recreate`, or recreate the plain Docker container with the same mount), then refresh the tool list in ChatGPT. To disable printing, restore `false` and recreate.
 
-The server registers exactly one write tool, `start_print`, only when explicitly enabled. It requires **one route ID (`cloud-SERIAL` or `lan-SERIAL`), the exact directory, and a sliced filename**. For a sliced `.3mf` it also requires the 1-based `plate` and the slicer-to-AMS `ams_mapping`. The selected MQTT route handles the request. The server never retries a print on the other route. Example shape of a **real write request**:
+The server registers exactly one write tool, `start_print`, only when explicitly enabled. It requires **one printer ID (`printer-SERIAL`), the exact directory, and a sliced filename**. For a sliced `.3mf` it also requires the 1-based `plate` and the slicer-to-AMS `ams_mapping`. The server selects connected cloud MQTT first, or connected LAN MQTT when cloud is unavailable at dispatch. The server never retries a print on the other route. Example shape of a **real write request**:
 
 ```json
-{"printer":"cloud-YOUR_SERIAL","file":"bracket.gcode.3mf","path":"/cache/","plate":1,"ams_mapping":[0],"use_ams":true}
+{"printer":"printer-YOUR_SERIAL","file":"bracket.gcode.3mf","path":"/cache/","plate":1,"ams_mapping":[0],"use_ams":true}
 ```
 
 Use the actual directory, plate, and material mapping for your job. A sliced `.gcode` file takes the same `printer`, `path`, and `file` fields. Uploading, slicing, arbitrary G-code, bulk starts, and signing are outside the exposed catalog.
@@ -86,15 +86,15 @@ Tool annotations describe an action to the client; registration controls availab
 
 ## Local MQTT, SD listing and chamber camera
 
-Assign the printer a stable IPv4 address reachable from the container. In the container's Unraid Console, run the command below using the printer's **serial without the `cloud-` prefix** and its IPv4 address, supply its model for local printing and enter its eight-character WLAN access code at the hidden prompt, then restart the container and refresh ChatGPT's tool list. Repeat for additional printers.
+Assign the printer a stable IPv4 address reachable from the container. In the container's Unraid Console, run the command below using the printer's **serial from its label** and its IPv4 address, supply its model for local printing and enter its eight-character WLAN access code at the hidden prompt, then restart the container and refresh ChatGPT's tool list. Repeat for additional printers.
 
 ```sh
 bambu lan YOUR_SERIAL 192.168.1.50 P1S
 ```
 
-This saves the IP, access code and optional model in `/config/bambu/cameras.json`. Existing entries also work. After a restart, each configured printer gets an independent local MQTT connection on TCP 8883. Read tools accept `cloud-SERIAL` or `lan-SERIAL`. An untargeted single-printer read or an `all` read queries each physical printer once, preferring an available cloud route. Local printing requires the model supplied to `bambu lan`, or `BAMBU_PRINTER_MODEL` when `BAMBU_PRINTER_SERIAL` matches.
+This saves the IP, access code and optional model in `/config/bambu/cameras.json`. Existing entries also work. After a restart, each configured printer gets an independent local MQTT connection on TCP 8883. Use the stable `printer-SERIAL` from `list_printers` for every tool. Existing `cloud-SERIAL` and `lan-SERIAL` IDs still select specific MQTT connections. An untargeted single-printer read or an `all` read queries each physical printer once, preferring an available cloud route. Local printing requires the model supplied to `bambu lan`, or `BAMBU_PRINTER_MODEL` when `BAMBU_PRINTER_SERIAL` matches.
 
-Both `list_files` and `get_camera_frame` use the configured LAN address with either ID, even if local MQTT is unavailable. Each protocol needs its own firmware support and reachable port.
+Both `list_files` and `get_camera_frame` use the configured LAN address with any of these IDs, even if local MQTT is unavailable. Each protocol needs its own firmware support and reachable port.
 
 * **SD card (`list_files`):** Uses upstream implicit FTPS on TCP 990 plus the printer's passive data port. Try listing `/` and then `/cache/`. Firmware must allow local FTPS in cloud mode; if unavailable, a known SD path can still be supplied to `start_print`.
 * **Camera (`get_camera_frame`):** Returns one JPEG over TCP 6000 on supported A1, A1 Mini, P1P, and P1S models with **LAN Mode Liveview** enabled. RTSP models such as X1/H2 use a different protocol. These tools use upstream LAN TLS clients that accept the printer's self-signed certificate; use a trusted LAN and verify the configured IP. [Upstream camera implementation](https://github.com/dylansantwani/bambu-cloud-mcp/blob/958e3f00b37d2853ba145d5e112aa910b4aa3d28/src/camera-client.ts)
