@@ -2,15 +2,18 @@
 <Container version="2">
   <Name>bambu-mcp</Name>
   <Repository>ghcr.io/karilaa-dev/bambu-mcp-docker:latest</Repository>
+  <Icon>https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/bambu-lab.png</Icon>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Hybrid Bambu access through an outbound OpenAI tunnel. Each printer uses cloud-first control and local SD and camera access. In Console use bambu login for cloud and bambu lan SERIAL IPV4 MODEL for local access, then restart.</Overview>
+  <Overview>Connect ChatGPT to your Bambu Lab printer over Bambu Cloud, LAN, or both through an outbound OpenAI Secure MCP Tunnel. For Cloud or Hybrid mode, run bambu login in Console and restart. For LAN features (or LAN-only mode), fill in Printer serial, Printer LAN IP, and Printer Access code here.</Overview>
   <ExtraParams>--user 99:100 --init --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --restart=unless-stopped</ExtraParams>
   <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Persistent settings and credentials. The container needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
-  <Config Name="OpenAI tunnel ID" Target="CONTROL_PLANE_TUNNEL_ID" Default="" Mode="" Description="Complete tunnel ID from Platform settings." Type="Variable" Display="always" Required="true" Mask="false"></Config>
-  <Config Name="OpenAI runtime API key" Target="CONTROL_PLANE_API_KEY" Default="" Mode="" Description="Restricted key with Tunnels Read + Use. Leave blank to use bambu tunnel-key. A template key is stored in Unraid settings and visible through Docker inspection." Type="Variable" Display="always" Required="false" Mask="true"></Config>
-  <Config Name="Enable start_print" Target="ENABLE_START_PRINT" Default="false" Mode="" Description="Use true to register the single-printer start tool." Type="Variable" Display="always" Required="true" Mask="false">false</Config>
-  <Config Name="Cloud printer serial" Target="BAMBU_PRINTER_SERIAL" Default="" Mode="" Description="Optional. Connect just this account-bound printer via cloud MQTT. Leave blank to discover all printers." Type="Variable" Display="always" Required="false" Mask="false"></Config>
-  <Config Name="Cloud printer model" Target="BAMBU_PRINTER_MODEL" Default="" Mode="" Description="Model name such as P1S or H2D. Required when using a serial with start_print enabled." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="OpenAI tunnel ID" Target="CONTROL_PLANE_TUNNEL_ID" Default="" Mode="" Description="Complete tunnel ID from OpenAI Platform settings (starts with tunnel_)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="OpenAI runtime API key" Target="CONTROL_PLANE_API_KEY" Default="" Mode="" Description="Restricted key with Tunnels Read + Use. Leave blank to set it via bambu tunnel-key in Console instead. A template key is stored in Unraid settings and visible through Docker inspection." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Enable start_print" Target="ENABLE_START_PRINT" Default="false" Mode="" Description="Set to true to allow ChatGPT to start sliced files already on the printer's SD card." Type="Variable" Display="always" Required="true" Mask="false">false</Config>
+  <Config Name="Printer serial" Target="BAMBU_PRINTER_SERIAL" Default="" Mode="" Description="Optional. Printer serial number from its label. Required for LAN mode via template, or to connect directly over cloud MQTT if cloud printer discovery is blocked." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Printer model" Target="BAMBU_PRINTER_MODEL" Default="" Mode="" Description="Optional. Model name such as P1S, A1, or H2D. Required when Enable start_print is true with a serial or LAN mode." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Printer LAN IP" Target="BAMBU_LAN_IP" Default="" Mode="" Description="Optional. Local IPv4 address of the printer (for example 192.168.1.50). Enables local MQTT, SD card file listing, and supported chamber camera snapshots." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Printer Access code" Target="BAMBU_LAN_ACCESS_CODE" Default="" Mode="" Description="Optional. 8-character Access code from the printer's network settings. Required when Printer LAN IP is set. Stored in Unraid settings and visible through Docker inspection." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 </Container>

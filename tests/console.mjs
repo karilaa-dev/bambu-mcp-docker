@@ -27,8 +27,9 @@ async function terminal(command, prompts, env = {}) {
 
 test('console file-key setup and both upstream login challenge paths', async () => {
   const key = 'offline-console-key';
-  const output = await terminal('bambu tunnel-key', [['runtime key:', key]]);
+  const output = await terminal('bambu tunnel-key', [['runtime key:', key + 'x\x7f']]);
   assert.ok(!output.includes(key));
+  assert.ok(output.includes('*'.repeat(key.length)));
   assert.equal(readFileSync('/config/runtime-key', 'utf8').trim(), key);
   assert.equal(statSync('/config/runtime-key').mode & 0o777, 0o600);
   const prompts = [['Region [US]/China:', ''], ['account email:', 'user@example.invalid']];
@@ -38,6 +39,9 @@ test('console file-key setup and both upstream login challenge paths', async () 
       : [['Password (hidden):', 'dummy-password'], ['6-digit 2FA code:', '123456']];
     const output = await terminal('bambu login', [...prompts, ['Choose [1]:', method], ...challenge]);
     assert.ok(!output.includes('dummy-password'));
+    assert.ok(!output.includes('234567'));
+    assert.ok(!output.includes('123456'));
+    assert.ok(output.includes(method === '1' ? '******' : '*'.repeat('dummy-password'.length)));
     const path = '/config/bambu/cloud.json';
     const credentials = JSON.parse(readFileSync(path));
     assert.equal(credentials.username, method === '1' ? 'u_12345' : 'u_fixture');
@@ -58,12 +62,13 @@ test('blocked profile lookups allow local account ID entry after email login', a
   assert.ok(!transcript.includes('opaque-test-token'));
 });
 
-test('console LAN setup hides the WLAN code and saves the model per printer', async () => {
+test('console LAN setup masks the Access code with stars and saves the model per printer', async () => {
   const config = '/tmp/console-lan';
-  const output = await terminal("bambu lan FIXTURE 192.0.2.1 'H2D Pro'", [['WLAN access code:', 'lan12345']], {
+  const output = await terminal("bambu lan FIXTURE 192.0.2.1 'H2D Pro'", [['Access code:', 'lan12345']], {
     BAMBU_MCP_CONFIG_DIR: config,
   });
   assert.ok(!output.includes('lan12345'));
+  assert.ok(output.includes('********'));
   const path = config + '/cameras.json';
   assert.deepEqual(JSON.parse(readFileSync(path)).FIXTURE, { ip: '192.0.2.1', model: 'H2D Pro', accessCode: 'lan12345' });
   assert.equal(statSync(path).mode & 0o777, 0o600);

@@ -6,7 +6,7 @@ key=${TUNNEL_KEY_FILE:-/config/runtime-key}
 key_ref="file:$key"
 if [ -n "${CONTROL_PLANE_API_KEY:-}" ]; then key_ref=env:CONTROL_PLANE_API_KEY; fi
 fail() { echo "$*" >&2; exit 1; }
-tty_required() { [ -t 0 ] && [ -t 1 ] || fail 'Run this command from an interactive console (docker exec -it).'; }
+tty_required() { [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || fail 'Run this command from an interactive console (docker exec -it).'; }
 config_dir() {
     [ -d /config ] && [ -w /config ] && [ -x /config ] ||
         fail 'Mount /config with write and directory access for the container UID:GID.'
@@ -19,6 +19,8 @@ check() {
     if [ -n "${BAMBU_PRINTER_SERIAL:-}" ] && [ "${ENABLE_START_PRINT:-false}" = true ]; then
         case ${BAMBU_PRINTER_MODEL:-} in *[a-zA-Z0-9]*) ;; *) fail 'Set BAMBU_PRINTER_MODEL (for example P1S or H2D) when enabling start_print with a serial.' ;; esac
     fi
+    lan_err=$(node --input-type=module -e 'import { validateEnvLan } from "./local-printers.mjs"; const e = validateEnvLan(); if (e) console.log(e);')
+    [ -z "$lan_err" ] || fail "$lan_err"
     node -e 'if (!/^tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}$/.test(process.env.CONTROL_PLANE_TUNNEL_ID || "")) process.exit(1)' ||
         fail 'Set CONTROL_PLANE_TUNNEL_ID to the complete ID from Platform, then recreate the container.'
     if [ -z "${CONTROL_PLANE_API_KEY:-}" ]; then
@@ -26,18 +28,11 @@ check() {
     fi
     node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { localPrinters } from "./local-printers.mjs";
         const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length) process.exit(1)' ||
-        fail 'Missing or invalid Bambu credentials. Run bambu login or configure a printer with bambu lan.'
+        fail 'Missing or invalid Bambu credentials. Run bambu login, set the LAN environment variables, or run bambu lan.'
 }
 read_secret() {
     tty_required
-    saved=$(stty -g)
-    trap 'stty "$saved"' EXIT
-    trap 'exit 1' HUP INT TERM
-    stty -echo
-    printf '%s: ' "$1" >&2
-    IFS= read -r secret
-    stty "$saved"
-    printf '\n' >&2
+    secret=$(node read-secret.mjs "$1")
     [ -n "$secret" ] || fail 'Empty input.'
 }
 usage='Commands: check | login | tunnel-key | lan SERIAL IPV4 [MODEL] | health | diagnose | status | serve'
@@ -69,7 +64,7 @@ case ${1:-help} in
     lan)
         [ "$#" = 3 ] || [ "$#" = 4 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4 [MODEL]'
         config_dir
-        read_secret 'Printer WLAN access code'
+        read_secret 'Printer Access code'
         shift
         printf '%s' "$secret" | node lan.mjs "$@"
         ;;

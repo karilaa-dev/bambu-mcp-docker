@@ -284,3 +284,85 @@ test('check rejects invalid serials and requires a model for manual printing', (
   assert.equal(check({ BAMBU_PRINTER_MODEL: 'H2D' }).status, 0);
   assert.equal(check({ ENABLE_START_PRINT: 'false' }).status, 0);
 });
+
+test('LAN environment variables configure local mode without bambu lan and validate inputs', async () => {
+  const config = '/tmp/env-lan-fixture';
+  mkdirSync(config);
+  const check = extra => spawnSync('bambu', ['check'], {
+    encoding: 'utf8',
+    env: { ...process.env, BAMBU_MCP_CONFIG_DIR: config, CONTROL_PLANE_API_KEY: 'fixture', ...extra },
+  });
+  assert.match(check({ BAMBU_LAN_IP: '192.0.2.1', BAMBU_LAN_ACCESS_CODE: 'test1234' }).stderr, /BAMBU_PRINTER_SERIAL/);
+  assert.match(check({ BAMBU_PRINTER_SERIAL: 'FIXTURE', BAMBU_LAN_IP: 'not-an-ip', BAMBU_LAN_ACCESS_CODE: 'test1234' }).stderr, /IPv4/);
+  assert.match(check({ BAMBU_PRINTER_SERIAL: 'FIXTURE', BAMBU_LAN_IP: '192.0.2.1', BAMBU_LAN_ACCESS_CODE: 'short' }).stderr, /Access code/);
+  const lanEnv = {
+    BAMBU_MCP_CONFIG_DIR: config,
+    BAMBU_PRINTER_SERIAL: 'FIXTURE',
+    BAMBU_PRINTER_MODEL: 'P1S',
+    BAMBU_LAN_IP: '192.0.2.1',
+    BAMBU_LAN_ACCESS_CODE: 'test1234',
+  };
+  assert.equal(check({ ...lanEnv, ENABLE_START_PRINT: 'true' }).status, 0);
+  const mcpEnv = { ...lanEnv, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs', TEST_LAN_READS: '1' };
+  await withClient('true', async client => {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(t => t.name).sort(), [
+      'get_camera_frame', 'get_status', 'get_version', 'list_files', 'list_printers', 'start_print',
+    ]);
+    const rows = JSON.parse((await client.callTool({ name: 'list_printers', arguments: {} })).content[0].text);
+    assert.deepEqual(rows, [{
+      id: 'printer-FIXTURE', name: 'FIXTURE', model: 'P1S', transport: 'lan', connected: true, lan_configured: true,
+    }]);
+    const files = await client.callTool({ name: 'list_files', arguments: { printer: 'printer-FIXTURE', path: '/cache/' } });
+    assert.deepEqual(JSON.parse(files.content[0].text), ['job.gcode']);
+    const started = await client.callTool({ name: 'start_print', arguments: { printer: 'printer-FIXTURE', path: '/', file: 'job.gcode' } });
+    assert.equal(started.isError, false);
+    assert.equal(JSON.parse(started.content[0].text).host, '192.0.2.1');
+  }, mcpEnv);
+  // BAMBU_LAN_SERIAL allows LAN env config alongside cloud auto-discovery without setting BAMBU_PRINTER_SERIAL.
+  writeFileSync(config + '/cloud.json', JSON.stringify({ accessToken: 'fixture', username: 'u_fixture', region: 'US' }));
+  await withClient('false', async client => {
+    const rows = JSON.parse((await client.callTool({ name: 'list_printers', arguments: {} })).content[0].text);
+    assert.deepEqual(rows.map(r => [r.id, r.transport, r.lan_configured]), [
+      ['printer-FIXTURE', 'cloud', true],
+      ['printer-OTHER', 'cloud', false],
+    ]);
+  }, {
+    BAMBU_MCP_CONFIG_DIR: config,
+    BAMBU_LAN_SERIAL: 'FIXTURE',
+    BAMBU_LAN_IP: '192.0.2.1',
+    BAMBU_LAN_ACCESS_CODE: 'test1234',
+    NODE_OPTIONS: '--import=/tests/printer-fixture.mjs',
+    TEST_SECOND_PRINTER: '1',
+  });
+});
+
+test('camera module supports RTSPS models (X2D/H2D/X1/P2S), redacts Access code, and ships minimal ffmpeg', async () => {
+  const { buildRtspUrl, captureRtspFrame } = await import('/opt/bambu/camera.mjs');
+  assert.equal(buildRtspUrl('192.0.2.1', 'abc12345'), 'rtsps://bblp:abc12345@192.0.2.1:322/streaming/live/1');
+  assert.equal(
+    buildRtspUrl('192.0.2.1', 'abc12345', 'rtsps://10.0.0.5/streaming/live/2'),
+    'rtsps://bblp:abc12345@192.0.2.1:322/streaming/live/2',
+  );
+  assert.equal(
+    buildRtspUrl('192.0.2.1', 'abc12345', 'disable'),
+    'rtsps://bblp:abc12345@192.0.2.1:322/streaming/live/1',
+  );
+  const proto = spawnSync('ffmpeg', ['-hide_banner', '-protocols'], { encoding: 'utf8' });
+  assert.equal(proto.status, 0, proto.stderr);
+  assert.match(proto.stdout, /\btls\b/);
+  const demux = spawnSync('ffmpeg', ['-hide_banner', '-demuxers'], { encoding: 'utf8' });
+  assert.equal(demux.status, 0);
+  assert.match(demux.stdout, /\brtsp\b/);
+  const enc = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' });
+  assert.equal(enc.status, 0);
+  assert.match(enc.stdout, /\bmjpeg\b/);
+  await assert.rejects(
+    captureRtspFrame('127.0.0.1', 'secret99', { reportedUrl: 'rtsps://127.0.0.1:1/streaming/live/1', timeoutMs: 3000 }),
+    err => {
+      assert.match(err.message, /RTSPS camera capture/);
+      assert.ok(!err.message.includes('secret99'), 'Access code must be redacted from error messages');
+      return true;
+    },
+  );
+});

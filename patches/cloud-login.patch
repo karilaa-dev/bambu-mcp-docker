@@ -73,7 +73,102 @@
      data = JSON.parse(text);
 --- a/src/login-cli.ts
 +++ b/src/login-cli.ts
-@@ -72,7 +72,7 @@
+@@ -13,6 +13,7 @@
+ 
+ import * as readline from "readline";
+ import { Writable } from "stream";
++import { StringDecoder } from "string_decoder";
+ import {
+   login,
+   requestEmailCode,
+@@ -24,8 +25,86 @@
+ } from "./bambu-cloud.js";
+ import { saveCloud, getCloudPath, type CloudCredentials } from "./cloud-store.js";
+ 
+ function ask(question: string, muted = false): Promise<string> {
++  if (muted && process.stdin.isTTY) {
++    return new Promise((resolve) => {
++      const decoder = new StringDecoder("utf8");
++      const chars: string[] = [];
++      let done = false;
++      const cleanup = () => {
++        if (done) return;
++        done = true;
++        process.stdin.off("data", onData);
++        process.off("SIGINT", onAbort);
++        process.off("SIGTERM", onAbort);
++        process.off("SIGHUP", onAbort);
++        if (process.stdin.isTTY) process.stdin.setRawMode(false);
++        process.stdin.pause();
++      };
++      const onAbort = () => {
++        cleanup();
++        process.stdout.write("\n");
++        process.exit(130);
++      };
++      const finish = () => {
++        cleanup();
++        process.stdout.write("\n");
++        resolve(chars.join("").trim());
++      };
++      const onData = (chunk: Buffer | string) => {
++        const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
++        let i = 0;
++        while (i < text.length) {
++          const ch = text[i];
++          if (ch === "\x1b") {
++            i++;
++            if (text[i] === "[") {
++              i++;
++              while (i < text.length && (text.charCodeAt(i) < 0x40 || text.charCodeAt(i) > 0x7e)) i++;
++              if (i < text.length) i++;
++            } else if (text[i] === "O") {
++              i += 2;
++            }
++            continue;
++          }
++          if (ch === "\r" || ch === "\n") return finish();
++          if (ch === "\x03") return onAbort();
++          if (ch === "\x04") return chars.length ? finish() : onAbort();
++          if (ch === "\x7f" || ch === "\x08") {
++            if (chars.length) {
++              chars.pop();
++              process.stdout.write("\b \b");
++            }
++            i++;
++            continue;
++          }
++          if (ch === "\x15") {
++            if (chars.length) {
++              process.stdout.write("\b \b".repeat(chars.length));
++              chars.length = 0;
++            }
++            i++;
++            continue;
++          }
++          const cp = text.codePointAt(i)!;
++          const step = cp > 0xffff ? 2 : 1;
++          if (cp >= 0x20) {
++            chars.push(text.slice(i, i + step));
++            process.stdout.write("*");
++          }
++          i += step;
++        }
++      };
++      process.on("SIGINT", onAbort);
++      process.on("SIGTERM", onAbort);
++      process.on("SIGHUP", onAbort);
++      process.stdout.write(question);
++      process.stdin.setRawMode(true);
++      process.stdin.resume();
++      process.stdin.on("data", onData);
++    });
++  }
+   const mutable = new Writable({
+     write(chunk, _enc, cb) {
+       if (!(mutable as any).muted) process.stdout.write(chunk);
+       cb();
+@@ -72,7 +151,7 @@
        console.log(`(Could not auto-request a code: ${e.message})`);
        console.log("Check your inbox anyway — Bambu may have sent one.");
      }
@@ -82,7 +177,7 @@
      result = await loginWithCode(email, code, region);
    }
 
-@@ -85,11 +85,11 @@
+@@ -85,11 +164,11 @@
        console.log(`(Could not auto-request a code: ${e.message})`);
        console.log("Bambu may have emailed one anyway — check your inbox.");
      }
@@ -96,7 +191,7 @@
      result = await loginWithTfa(result.tfaKey!, code);
    }
 
-@@ -102,11 +102,16 @@
+@@ -102,11 +181,16 @@
    if (!result.username) {
      try {
        result.username = await getAccountUsername(result.accessToken, region);
@@ -118,7 +213,7 @@
      }
    }
    console.log(`  MQTT user: ${result.username}`);
-@@ -126,6 +131,10 @@
+@@ -126,6 +210,10 @@
      console.log(`  Token expires: ${new Date(result.expiresAt * 1000).toLocaleString()}`);
    }
 
@@ -129,7 +224,7 @@
    console.log("\nDiscovering printers on your account...");
    try {
      const devices = await listDevices(result.accessToken, region);
-@@ -138,7 +147,7 @@
+@@ -138,7 +226,7 @@
          );
        }
        console.log(

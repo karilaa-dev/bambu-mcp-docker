@@ -5,7 +5,7 @@ import { setCamera } from './dist/camera-store.js';
 const [serial, ip, model] = process.argv.slice(2);
 const accessCode = readFileSync(0, 'utf8');
 if (!serial || !validLanPrinter(serial, { ip, accessCode })) {
-  console.error('Expected a printer serial, IPv4 address, and eight-character WLAN code.');
+  console.error('Expected a printer serial, IPv4 address, and 8-character Access code.');
   process.exit(1);
 }
 setCamera(serial, { ip, accessCode, ...(model?.trim() && { model: model.trim() }) });

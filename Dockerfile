@@ -15,6 +15,26 @@ WORKDIR /release
 ADD --checksum=sha256:4160aa11731139c9403b71fa90bc4a92f9680b85af13d8d65e57dedc68c94ac5 https://github.com/openai/tunnel-client/releases/download/v0.0.22/tunnel-client-runtime-v0.0.22-linux-amd64.zip /tmp/runtime.zip
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates unzip && unzip -q /tmp/runtime.zip && ./tunnel-client-runtime --version
 
+FROM base AS ffmpeg
+WORKDIR /ffmpeg
+ADD --checksum=sha256:d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz /tmp/ffmpeg.tar.xz
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc libc6-dev libgnutls28-dev make pkg-config xz-utils zlib1g-dev && \
+    tar xf /tmp/ffmpeg.tar.xz --strip-components=1 && \
+    ./configure \
+        --disable-everything --disable-doc --disable-ffplay --disable-ffprobe \
+        --disable-autodetect --disable-x86asm --disable-debug \
+        --enable-network --enable-zlib --enable-gnutls \
+        --enable-protocol=tls,tcp,udp,rtp,pipe \
+        --enable-demuxer=rtsp,sdp,rtp,h264,hevc,mjpeg \
+        --enable-parser=h264,hevc,mjpeg \
+        --enable-decoder=h264,hevc,mjpeg \
+        --enable-encoder=mjpeg \
+        --enable-muxer=image2pipe,mjpeg \
+        --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb \
+        --enable-swscale --enable-avfilter --enable-filter=format,scale,null && \
+    make -j"$(nproc)" ffmpeg && strip ffmpeg
+
 FROM base
 WORKDIR /opt/bambu
 ADD --chmod=0444 --checksum=sha256:36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0 https://raw.githubusercontent.com/bambulab/BambuStudio/0fb12db2029d38b100d9498c2af309c347a40946/resources/cert/printer.cer /opt/bambu/printer-ca.pem
@@ -23,6 +43,8 @@ COPY --from=build /build/dist ./dist
 COPY --from=build /build/node_modules ./node_modules
 COPY --from=tunnel /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=tunnel /release/ /opt/tunnel/
+COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg /ffmpeg/LICENSE.md /ffmpeg/COPYING.LGPLv2.1 /opt/ffmpeg/
 COPY app/ ./
 COPY --chmod=755 bin/bambu /usr/local/bin/bambu
 ENV HOME=/config BAMBU_MCP_CONFIG_DIR=/config/bambu

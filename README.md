@@ -1,114 +1,129 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # Bambu Cloud MCP for Unraid
 
-Connect ChatGPT to your Bambu Lab printers over Bambu Cloud, your local network, or both. Unraid pulls the public x86-64 image (`ghcr.io/karilaa-dev/bambu-mcp-docker:latest`) directly from GitHub Container Registry (GHCR). The OpenAI tunnel connects outbound over HTTPS, so you can keep the printer in cloud mode and leave inbound ports closed.
+Connect ChatGPT to your Bambu Lab printers from Unraid using the official [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Everything runs in a single lightweight container with **no open inbound ports**—the tunnel connects outbound over HTTPS while keeping your printer in normal cloud mode.
 
-By default, ChatGPT can list printers and read status and firmware versions. Starting a sliced file already on the printer, listing the SD card and viewing a chamber snapshot are optional. Everyone with access to the plugin shares the configured Bambu account and any saved local printer credentials.
+### What ChatGPT can do
 
-## 1. Create an OpenAI tunnel and runtime key
+* **Always enabled (read-only):** List your printers (`list_printers`), check temperatures/progress/AMS status (`get_status`), and read firmware versions (`get_version`).
+* **With LAN configured (optional):** Browse files on the printer's SD card (`list_files`), grab a chamber camera snapshot (`get_camera_frame` — supports both RTSPS models like X1/X2D/H2D/P2S and port 6000 models like A1/P1S), and fall back to local MQTT if Bambu Cloud is unreachable.
+* **With printing enabled (opt-in):** Start a sliced `.3mf` or `.gcode` file already on the printer (`start_print`).
 
-1. Create or select a tunnel linked to your Platform organization and ChatGPT workspace, then copy its complete `tunnel_…` ID. Managing tunnels requires **Tunnels Read + Manage**. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels)
-2. Create a restricted runtime API key with **Tunnels Read + Use**. The person selecting the tunnel in ChatGPT also needs **Tunnels Read + Use**. [Platform API keys](https://platform.openai.com/settings/organization/api-keys) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+> **Access note:** Everyone with access to your ChatGPT plugin shares the configured Bambu account and local printer credentials. Protect your Unraid appdata folder and its backups.
 
-## 2. Install or update on Unraid
+---
 
-### First install
+## Quick Start on Unraid
 
-In the Unraid terminal, fetch the template without overwriting an existing user template:
+### 1. Create an OpenAI tunnel and runtime key
 
-```sh
-mkdir -p /boot/config/plugins/dockerMan/templates-user
-if [ ! -e /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml ]; then
-  curl -fsSL https://raw.githubusercontent.com/karilaa-dev/bambu-mcp-docker/main/unraid/bambu-mcp.xml \
-    -o /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
-fi
-```
+1. Open [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels), create a tunnel linked to your ChatGPT workspace (requires **Tunnels Read + Manage**), and copy the full `tunnel_…` ID.
+2. Open [Platform API keys](https://platform.openai.com/settings/organization/api-keys) and create a restricted key with **Tunnels Read + Use** permission.
 
-Then open **Docker → Add Container → Template**, select **bambu-mcp**, and configure:
+### 2. Download the Unraid template
 
-* **OpenAI tunnel ID** (`CONTROL_PLANE_TUNNEL_ID`): paste your `tunnel_…` ID.
-* **OpenAI runtime API key** (`CONTROL_PLANE_API_KEY`, optional, masked): paste your restricted **Tunnels Read + Use** key. When set, it takes precedence over `bambu tunnel-key`, and can be read from the container environment and Unraid's saved template. Alternatively, leave it blank and run `bambu tunnel-key` in Console.
-* **Enable start_print** (`ENABLE_START_PRINT`): leave as `false` unless you want write access.
-
-Click **Apply**. The template pulls `ghcr.io/karilaa-dev/bambu-mcp-docker:latest` publicly and uses Docker’s `unless-stopped` restart policy.
-
-### Existing installation
-
-Keep your existing `/boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml` instead of overwriting it. In Unraid **Docker**, open **Edit** on `bambu-mcp`, set **Repository** to `ghcr.io/karilaa-dev/bambu-mcp-docker:latest`, and click **Apply**. If your older template does not include the runtime key variable, either add a **Variable** for `CONTROL_PLANE_API_KEY` manually (masked) or continue using `bambu tunnel-key`.
-
-## 3. Sign in to Bambu or configure LAN
-
-On first start, the container waits for setup until an OpenAI runtime key (from the template or `bambu tunnel-key`) and at least one Bambu route are configured. For the default hybrid setup (or cloud-only access), keep the printer in normal cloud mode, open **bambu-mcp → Console**, and sign in with your Bambu Handy account:
+In the Unraid terminal, save the template to Unraid's templates folder:
 
 ```sh
-bambu login
-bambu check
-exit
+mkdir -p /boot/config/plugins/dockerMan/templates
+curl -fsSL https://raw.githubusercontent.com/karilaa-dev/bambu-mcp-docker/main/unraid/bambu-mcp.xml \
+  -o /boot/config/plugins/dockerMan/templates/bambu-mcp.xml
 ```
 
-To add LAN features or run LAN-only without `bambu login`, configure the printer with `bambu lan` (see [Cloud and local routes](#cloud-and-local-routes)); the OpenAI tunnel and runtime key are still required. If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
+### 3. Configure and start the container
 
-After `bambu check` passes on first setup, restart `bambu-mcp` from the Unraid **Docker** tab so the tunnel runtime starts. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
+Open **Docker → Add Container → Template**, pick **bambu-mcp**, and fill in the fields for the mode you want:
 
-### Find your Bambu account ID
+| Field | Env var | Required | Notes |
+| --- | --- | --- | --- |
+| **OpenAI tunnel ID** | `CONTROL_PLANE_TUNNEL_ID` | Yes | Full `tunnel_…` ID from Step 1. |
+| **OpenAI runtime API key** | `CONTROL_PLANE_API_KEY` | Optional | Paste your **Tunnels Read + Use** key here, or leave blank and run `bambu tunnel-key` in Console to keep it out of Unraid's template XML. |
+| **Enable start_print** | `ENABLE_START_PRINT` | Yes | Leave `false` for read-only access, or set `true` to allow starting files already on the SD card. |
+| **Printer serial** | `BAMBU_PRINTER_SERIAL` | Optional | Serial from your printer's label. Needed for LAN setup via template, or if Bambu Cloud printer discovery returns HTTP 403. |
+| **Printer model** | `BAMBU_PRINTER_MODEL` | Optional | e.g. `P1S`, `A1`, `H2D`. Required if **Enable start_print** is `true` with a serial or LAN mode. |
+| **Printer LAN IP** | `BAMBU_LAN_IP` | Optional | Printer's local IPv4 address (e.g. `192.168.1.50`). Enables local MQTT, SD card browsing, and supported camera snapshots. |
+| **Printer Access code** | `BAMBU_LAN_ACCESS_CODE` | Optional | 8-character **Access code** from the printer's network settings (required when **Printer LAN IP** is set). |
 
-If `bambu login` asks for your account ID, open **Bambu Studio** on a computer signed in to the same Bambu account. Choose **Help → Show Configuration Folder**, then open `user`. At the Unraid console prompt, enter the numeric folder name. For example, if the folder is `user/12345678`, enter `12345678`.
+Click **Apply**. Unraid pulls `ghcr.io/karilaa-dev/bambu-mcp-docker:latest` automatically.
 
-You can also open the folder directly. For beta builds or custom locations, use the Help menu.
+### 4. Finish printer sign-in
+
+* **LAN-only mode:** If you filled in **Printer serial**, **Printer LAN IP**, **Printer Access code**, and **OpenAI runtime API key** in the template, you're already done—skip to Step 5.
+* **Cloud or Hybrid mode (Cloud + LAN):** Keep your printer in normal cloud mode, open **bambu-mcp → Console** in Unraid, and sign in with your Bambu Handy account:
+
+  ```sh
+  bambu login
+  bambu check
+  exit
+  ```
+
+  *(If you left **OpenAI runtime API key** blank in the template, run `bambu tunnel-key` before `bambu check`. Hidden prompts display `*` as you type.)*
+
+  After `bambu check` reports `Local configuration present.`, **restart `bambu-mcp`** from the Unraid **Docker** tab so the tunnel starts.
+
+<details>
+<summary><strong>Need your Bambu account ID during login?</strong></summary>
+
+If `bambu login` asks for your numeric account ID, open **Bambu Studio** on a computer signed in to the same Bambu account, choose **Help → Show Configuration Folder**, open `user/`, and enter the numeric folder name (for example `12345678` for `user/12345678`).
 
 | Platform | Default folder |
 | --- | --- |
-| Windows (press **Win+R**) | `%APPDATA%\BambuStudio\user\` |
-| macOS (in Finder, press **Shift+Command+G**) | `~/Library/Application Support/BambuStudio/user/` |
-| Linux (native or AppImage) | `~/.config/BambuStudio/user/`, or `$XDG_CONFIG_HOME/BambuStudio/user/` if set |
-| Linux (Flatpak, from the host file manager) | `~/.var/app/com.bambulab.BambuStudio/config/BambuStudio/user/` |
+| Windows (**Win+R**) | `%APPDATA%\BambuStudio\user\` |
+| macOS (**Shift+Command+G** in Finder) | `~/Library/Application Support/BambuStudio/user/` |
+| Linux (native / AppImage) | `~/.config/BambuStudio/user/` (or `$XDG_CONFIG_HOME/BambuStudio/user/`) |
+| Linux (Flatpak) | `~/.var/app/com.bambulab.BambuStudio/config/BambuStudio/user/` |
 
-If several numeric folders appear, open `BambuStudio.conf` in the configuration folder and look for `preset_folder`. When set, its numeric value identifies the signed-in account’s folder. Leave the console prompt blank to cancel if you cannot confirm the ID.
+If multiple numeric folders exist, open `BambuStudio.conf` in the configuration folder and check `preset_folder`. Leave the prompt blank to cancel without changing saved credentials.
 
-## 4. Verify and connect ChatGPT
+</details>
 
-1. After restarting, check tunnel readiness from the Unraid host terminal.
+### 5. Verify and connect ChatGPT
+
+1. From the Unraid terminal, confirm the tunnel is healthy:
 
    ```sh
    docker exec bambu-mcp bambu diagnose
    ```
 
-   After the first successful poll, look for `ready: true`, `polling.status: "ok"`, and `mcp.details.child_state: "running"`. In the container console, `bambu status` shows the same report.
-2. In **ChatGPT web → Plugins → Add custom MCP server**, choose **Tunnel**, select the same tunnel ID, choose **No authentication**, review access and install the plugin. The runtime key authenticates the container to OpenAI. [ChatGPT custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server)
-3. Verify printer access in a chat with the plugin enabled. Ask ChatGPT to list your printers (`list_printers`) and read the current temperatures on one printer (`get_status`).
+   After the first poll completes, look for `"ready": true`, `"polling": { "status": "ok" }`, and `"child_state": "running"`.
 
-### If login succeeds but printer discovery returns HTTP 403
+2. In ChatGPT on the web, open [ChatGPT Plugins](https://chatgpt.com/plugins) (or **Settings → Apps & Connectors**), click **+ → Add custom MCP server**, and configure:
+   * **Connection:** **Tunnel** → select your tunnel
+   * **Authentication:** **No authentication** *(your OpenAI runtime key and Bambu credentials stay on Unraid)*
+   * Review the prompt, create the plugin, and click **Install**. [Official custom MCP guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
-Keep your saved login. Update the container image, then open **Docker → bambu-mcp → Edit**. Enter the serial from your printer’s label in **Cloud printer serial** (`BAMBU_PRINTER_SERIAL`). On an existing template, add it as a **Variable** if the field is missing.
+3. Start a new chat, mention your new plugin with `@`, and try:
 
-If you enabled `start_print`, also set **Cloud printer model** (`BAMBU_PRINTER_MODEL`) to the actual model, such as `H2D` or `P1S`. Click **Apply**. The container uses your saved Bambu account to connect to that one printer over cloud MQTT. Leave the serial blank to discover all account printers automatically.
+   > List my printers and check the current nozzle temperature.
 
-## Cloud and local routes
+   If you configured LAN settings, you can also ask:
 
-Hybrid mode is automatic. Keep the printer in normal cloud mode and keep your existing Bambu login. In **bambu-mcp → Console**, add the same printer by serial and LAN IP, then enter its WLAN access code when prompted.
+   > List the files on my printer's SD card.
 
-```sh
-bambu lan YOUR_SERIAL 192.168.1.50 P1S
-```
+---
 
-Restart the container and refresh the tools in ChatGPT. Existing cloud and LAN settings carry over on update. You can also use either connection on its own.
+## How Cloud + LAN (Hybrid) Mode Works
 
-`list_printers` shows each printer once, including locally configured printers whose MQTT connection is down.
+When both Bambu Cloud (`bambu login`) and LAN settings (**Printer LAN IP** + **Printer Access code**) are configured for a printer, hybrid mode works automatically:
 
-| Field | Meaning |
+* Each physical printer appears **once** in `list_printers` with a stable ID (`printer-SERIAL`).
+* Status, firmware, and print commands prefer **Cloud MQTT** when connected and automatically fall back to **LAN MQTT** if cloud is unavailable.
+* SD card browsing (`list_files`) and chamber camera snapshots (`get_camera_frame`, requires **LAN Mode Liveview** enabled on the printer) always use the configured local IP directly.
+* Have multiple LAN printers, or prefer keeping the Access code out of the Unraid template? You can still add printers interactively in Console with `bambu lan YOUR_SERIAL 192.168.1.50 P1S`.
+
+| `list_printers` field | Meaning |
 | --- | --- |
-| `id` | Stable `printer-SERIAL` ID for `get_status`, `get_version`, opt-in `start_print`, `list_files`, and `get_camera_frame` |
-| `connected` | Whether an MQTT route is currently connected |
-| `transport` | Selected MQTT route (`cloud`, `lan`, or `null` when disconnected) |
-| `lan_configured` | Whether an IP and WLAN access code are saved |
+| `id` | Stable `printer-SERIAL` ID used by all tools |
+| `connected` | Whether an MQTT route (cloud or LAN) is connected |
+| `transport` | Active MQTT route: `cloud`, `lan`, or `null` |
+| `lan_configured` | Whether a LAN IP and Access code are configured |
 
-Status, firmware, and print requests use cloud MQTT when connected. Otherwise they use connected LAN MQTT. The server sends a print once, even if its acknowledgment times out. LAN printing requires a model from `bambu lan SERIAL IPV4 MODEL` (or matching `BAMBU_PRINTER_SERIAL`/`BAMBU_PRINTER_MODEL`); the model is optional for reads.
+### Common quick fixes
 
-Existing `cloud-SERIAL` and `lan-SERIAL` IDs are still accepted as explicit MQTT route overrides. File browsing (`list_files`) and supported chamber camera snapshots (`get_camera_frame`) always use the configured LAN address. Which local services and commands work alongside cloud mode depends on the printer and firmware.
+* **Login works, but printer discovery returns HTTP 403:** Open **Docker → bambu-mcp → Edit**, enter your printer's serial in **Printer serial** (`BAMBU_PRINTER_SERIAL`) (plus **Printer model** if `start_print` is enabled), and click **Apply**.
+* **Enabling `start_print` later:** Set **Enable start_print** to `true` in the template, click **Apply**, and refresh the plugin's tools in ChatGPT. Make sure your ChatGPT workspace plan permits write actions.
 
-## More options
+---
 
-To enable printing, set **Enable start_print** to `true`, apply the template and refresh ChatGPT's tools. Confirm your workspace permits write actions. [Printer setup, supported models and troubleshooting](docs/operations.md)
+## More Documentation
 
-Keep one active container per tunnel ID. Reuse appdata when upgrading. The operations guide also covers local builds, Compose, secret rotation and the inherited Bambu code's licensing caveat for redistribution. [Operations and maintenance](docs/operations.md)
+See [docs/operations.md](docs/operations.md) for Docker Compose, plain Docker, local builds, external secret files, key rotation, multi-printer LAN setup, troubleshooting, and licensing details.

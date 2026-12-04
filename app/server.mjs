@@ -6,7 +6,7 @@ import { registerStatusTools } from './dist/tools/status.js';
 import { syncCloudPrinters } from './dist/tools/cloud.js';
 import { localPrinters } from './local-printers.mjs';
 import { listFiles } from './dist/ftp-client.js';
-import { captureFrame } from './dist/camera-client.js';
+import { captureCameraFrame } from './camera.mjs';
 
 const server = new McpServer({ name: 'bambu-cloud', version: '2.0.0' });
 const local = new Map(localPrinters());
@@ -75,9 +75,10 @@ registerStatusTools({
 }, fleet);
 
 function lanTarget(id) {
-  const target = local.get(id.slice(id.indexOf('-') + 1));
-  if (!target?.ip || !target.accessCode) throw new Error('Configure this printer with bambu lan.');
-  return target;
+  const serial = id.slice(id.indexOf('-') + 1);
+  const target = local.get(serial);
+  if (!target?.ip || !target.accessCode) throw new Error('Configure this printer via LAN environment variables or bambu lan.');
+  return { ...target, serial };
 }
 
 if (local.size) {
@@ -89,11 +90,15 @@ if (local.size) {
     return text(await listFiles(ip, accessCode, path));
   });
   server.registerTool('get_camera_frame', {
-    description: 'Get one JPEG from a locally configured chamber camera.',
+    description: 'Get one JPEG from a locally configured chamber camera (supports port 6000 and RTSPS models).',
     inputSchema: { printer }, annotations: readOnly,
   }, async ({ printer }) => {
-    const { ip, accessCode } = lanTarget(printer);
-    const jpeg = await captureFrame(ip, accessCode);
+    const { ip, accessCode, model, serial } = lanTarget(printer);
+    const cloud = fleet.getPrinter(`cloud-${serial}`);
+    const route = fleet.preferred(serial);
+    const resolvedModel = cloud?.config.model ?? model ?? route?.config.model ?? '';
+    const reportedUrl = route?.mqtt.getCachedStatus?.()?.ipcam?.rtsp_url;
+    const jpeg = await captureCameraFrame(ip, accessCode, { model: resolvedModel, reportedUrl });
     return { content: [{ type: 'image', mimeType: 'image/jpeg', data: jpeg.toString('base64') }] };
   });
 }
@@ -115,7 +120,7 @@ if (process.env.ENABLE_START_PRINT === 'true') {
     }
     const [target] = fleet.resolvePrinters(printer);
     if (target.config.mode === 'lan' && !target.config.model) {
-      throw new Error('Set the printer model with bambu lan SERIAL IPV4 MODEL, then restart before printing via LAN.');
+      throw new Error('Set the printer model in BAMBU_PRINTER_MODEL or with bambu lan SERIAL IPV4 MODEL, then restart before printing via LAN.');
     }
     const reply = await target.mqtt.printFile(options);
     const failed = reply?.error || (reply?.result && String(reply.result).toLowerCase() !== 'success')
@@ -132,7 +137,7 @@ for (const [serial, entry] of local) {
     id, name: `${serial} (LAN)`, mode: 'lan', host: entry.ip, accessCode: entry.accessCode,
     serialNumber: serial, model: entry.model || (serial === process.env.BAMBU_PRINTER_SERIAL ? process.env.BAMBU_PRINTER_MODEL : undefined),
   }).then(() => lanIssues.delete(id)).catch(() => {
-    const message = `Could not connect to ${id}. Check the printer IP, WLAN code, certificate and local MQTT availability on TCP 8883.`;
+    const message = `Could not connect to ${id}. Check the printer IP, Access code, certificate and local MQTT availability on TCP 8883.`;
     lanIssues.set(id, message);
     console.error(message);
   });
