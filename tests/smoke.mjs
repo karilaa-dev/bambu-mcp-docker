@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '/opt/bambu/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
+import { StdioClientTransport } from '/opt/bambu/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
+
+const id = 'tunnel_' + 'a'.repeat(32);
+process.env.CONTROL_PLANE_TUNNEL_ID = id;
+function cli(...args) {
+  return spawnSync('bambu', args, { encoding: 'utf8', timeout: 5000 });
+}
+
+test('first start is private, noninteractive and unready', () => {
+  assert.notEqual(process.getuid(), 0);
+  assert.ok(existsSync('/etc/ssl/certs/ca-certificates.crt'));
+  assert.match(cli('check').stderr, /runtime key/);
+  assert.match(cli('tunnel-key').stderr, /interactive console/);
+  assert.match(cli('login').stderr, /interactive console/);
+  assert.equal(cli('health').status, 1);
+  assert.ok(!existsSync('/config/runtime-key'));
+});
+
+async function withClient(enable, fn, env = {}) {
+  const transport = new StdioClientTransport({
+    command: 'node', args: ['/opt/bambu/server.mjs'],
+    env: { ENABLE_START_PRINT: enable, BAMBU_MCP_CONFIG_DIR: '/config/bambu', ...env },
+    stderr: 'inherit',
+  });
+  const client = new Client({ name: 'smoke', version: '1' });
+  await client.connect(transport);
+  try { await fn(client); } finally { await client.close(); }
+}
+
+test('MCP handshake, default tools and denied writes', async () => {
+  await withClient('false', async client => {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(t => t.name).sort(), ['get_status', 'get_version', 'list_printers']);
+    assert.ok(tools.every(t => t.annotations.readOnlyHint));
+    const printers = await client.callTool({ name: 'list_printers', arguments: {} });
+    assert.deepEqual(JSON.parse(printers.content[0].text), []);
+    const denied = await client.callTool({ name: 'start_print', arguments: {} });
+    assert.equal(denied.isError, true);
+    assert.match(denied.content[0].text, /not found/i);
+  });
+});
+
+test('LAN and print opt-in advertise only the intended extra tools', async () => {
+  mkdirSync('/config/bambu', { recursive: true });
+  const lan = spawnSync('node', ['lan.mjs', 'TEST', '192.0.2.1'], { input: 'test1234' });
+  assert.equal(lan.status, 0);
+  await withClient('true', async client => {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(t => t.name).sort(), [
+      'get_camera_frame', 'get_status', 'get_version', 'list_files', 'list_printers', 'start_print',
+    ]);
+    const start = tools.find(t => t.name === 'start_print');
+    assert.equal(start.annotations.readOnlyHint, false);
+    assert.deepEqual(start.inputSchema.required.sort(), ['file', 'path', 'printer']);
+    assert.ok(!new RegExp(start.inputSchema.properties.printer.pattern).test('all'));
+  });
+});
+
+test('official runtime uses file token, polls a loopback fixture, and shuts down', { timeout: 25000 }, async () => {
+  const key = 'fake-test-key';
+  writeFileSync('/config/runtime-key', key + '\n', { mode: 0o600 });
+  assert.match(cli('check').stderr, /Bambu credentials/);
+  writeFileSync('/config/bambu/cloud.json', JSON.stringify({
+    username: 'test', region: 'US', accessToken: 'offline-placeholder',
+  }));
+  assert.equal(cli('check').status, 0);
+  let accept = true;
+  let polls = 0;
+  const http = createServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer ' + key || !accept) {
+      res.writeHead(401).end();
+    } else if (req.url.split('?')[0] === '/v1/tunnels/' + id + '/poll') {
+      polls++;
+      setTimeout(() => res.writeHead(204).end(), 100);
+    } else {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ id, name: 'offline-test' }));
+    }
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const child = spawn('bambu', ['serve'], {
+    env: { ...process.env, CONTROL_PLANE_BASE_URL: 'http://127.0.0.1:' + http.address().port },
+  });
+  let log = '';
+  child.stdout.on('data', data => log += data);
+  child.stderr.on('data', data => log += data);
+  const exited = once(child, 'exit');
+  async function until(probe) {
+    for (let i = 0; i < 60; i++) {
+      assert.equal(child.exitCode, null, log.replaceAll(key, '[redacted]'));
+      if (await probe()) return;
+      await delay(100);
+    }
+    assert.fail('Timed out: ' + log.replaceAll(key, '[redacted]'));
+  }
+  async function probe() {
+    // Keep the event loop serving the mock while the probe runs.
+    const p = spawn('bambu', ['health'], { stdio: 'ignore' });
+    return (await once(p, 'exit'))[0];
+  }
+  try {
+    await until(async () => polls > 0 && await probe() === 0);
+    accept = false;
+    await until(async () => await probe() === 1);
+    assert.ok(!log.includes(key), 'runtime key appeared in log');
+  } finally {
+    child.kill('SIGTERM');
+    const [code, signal] = await exited;
+    http.closeAllConnections();
+    http.close();
+    assert.equal(signal, null);
+    assert.equal(code, 0);
+  }
+});
+
+test('one SD-file request reaches the stub printer with the selected plate and mapping', async () => {
+  const config = '/tmp/print-fixture';
+  mkdirSync(config);
+  writeFileSync(config + '/cloud.json', JSON.stringify({ accessToken: 'fixture', username: 'u_fixture', region: 'US' }));
+  await withClient('true', async client => {
+    const args = { printer: 'cloud-FIXTURE', file: 'fixture.3mf', path: '/cache/', plate: 2, ams_mapping: [1] };
+    const start = changes => client.callTool({ name: 'start_print', arguments: { ...args, ...changes } });
+    const accepted = await start({});
+    assert.equal(accepted.isError, false);
+    const { printer, ...options } = args;
+    assert.deepEqual(JSON.parse(accepted.content[0].text).options, options);
+    for (const invalid of [{ printer: 'all' }, { plate: undefined }, { ams_mapping: undefined }, { file: 'reject.gcode' }]) {
+      assert.equal((await start(invalid)).isError, true);
+    }
+  }, { BAMBU_MCP_CONFIG_DIR: config, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' });
+});

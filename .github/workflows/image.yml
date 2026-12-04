@@ -1,0 +1,54 @@
+name: Container
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested image to GHCR
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          docker compose config --quiet
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('unraid/bambu-mcp.xml')"
+          sh -n bin/bambu
+          docker build --platform linux/amd64 -t bambu-mcp:local .
+          tests/run.sh
+      - if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish
+        run: docker save bambu-mcp:local | gzip > "${RUNNER_TEMP}/image.tar.gz"
+      - if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/image.tar.gz
+          retention-days: 1
+  publish:
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-image
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i image.tar.gz
+          tag=sha-${GITHUB_SHA::12}
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"; fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$tag"
+          docker tag bambu-mcp:local "$image"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"

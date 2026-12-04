@@ -1,0 +1,21 @@
+services:
+  bambu-mcp:
+    image: ${IMAGE:-bambu-mcp:local}
+    platform: linux/amd64
+    build: .
+    container_name: bambu-mcp
+    user: "${PUID:-99}:${PGID:-100}"
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    volumes:
+      - "${CONFIG_DIR:-/mnt/user/appdata/bambu-mcp}:/config"
+    environment:
+      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:-}"
+      ENABLE_START_PRINT: "${ENABLE_START_PRINT:-false}"

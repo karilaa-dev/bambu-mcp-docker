@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!app/
+!app/*.mjs
+!bin/
+!bin/bambu
