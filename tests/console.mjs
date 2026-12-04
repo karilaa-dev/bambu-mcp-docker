@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync, statSync } from 'node:fs';
+
+async function terminal(command, prompts) {
+  const child = spawn('script', ['-qefc', command, '/dev/null'], {
+    timeout: 8000,
+    env: { ...process.env, NODE_OPTIONS: '--import=/tests/login-fixture.mjs' },
+  });
+  let transcript = '';
+  let pending = '';
+  child.stdout.on('data', data => {
+    transcript += data;
+    pending += data;
+    if (prompts.length && pending.includes(prompts[0][0])) {
+      child.stdin.write(prompts.shift()[1] + '\n');
+      pending = '';
+    }
+  });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0, transcript);
+  assert.equal(prompts.length, 0);
+  return transcript;
+}
+
+test('console file-key setup and both upstream login challenge paths', async () => {
+  const key = 'offline-console-key';
+  const output = await terminal('bambu tunnel-key', [['runtime key:', key]]);
+  assert.ok(!output.includes(key));
+  assert.equal(readFileSync('/config/runtime-key', 'utf8').trim(), key);
+  assert.equal(statSync('/config/runtime-key').mode & 0o777, 0o600);
+  const prompts = [['Region [US]/China:', ''], ['account email:', 'user@example.invalid']];
+  for (const method of ['1', '2']) {
+    const challenge = method === '1'
+      ? [['Enter the emailed code:', '234567']]
+      : [['Password (hidden):', 'dummy-password'], ['6-digit 2FA code:', '123456']];
+    const output = await terminal('bambu login', [...prompts, ['Choose [1]:', method], ...challenge]);
+    assert.ok(!output.includes('dummy-password'));
+    const path = '/config/bambu/cloud.json';
+    const credentials = JSON.parse(readFileSync(path));
+    assert.equal(credentials.username, 'u_fixture');
+    assert.equal(credentials.password, undefined);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+  }
+});

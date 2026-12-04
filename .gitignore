@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+config/
+appdata/
+node_modules/
+__pycache__/
+runtime-key
+cloud.json
+cameras.json
+printers.json

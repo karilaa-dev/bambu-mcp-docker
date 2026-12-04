@@ -1,0 +1,167 @@
+# Operations, Advanced Setup, and Maintenance
+
+This guide covers alternative deployment methods, optional write and LAN tools, secret management, diagnostics, updates, CI publishing, and licensing provenance for **Bambu Cloud MCP for Unraid**. For the standard Unraid installation using a published GHCR image and generated template, see [README.md](../README.md).
+
+## Workspace policies and access model
+
+* Every user allowed to use the ChatGPT plugin acts through the same Bambu Cloud account. Limit plugin access to intended users.
+* Check workspace policy before enabling write actions (`start_print`). OpenAI documents full custom MCP and write actions for Business and Enterprise/Edu on ChatGPT web; Pro custom MCP access and deep research are limited to read/fetch. Workspace admins can further limit plugins, actions, and who can install them. [ChatGPT plan and action support](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+* Stdio requires a **single active runtime per tunnel ID**, including during upgrades. Choose one deployment method per tunnel ID and stop the previous container before starting a replacement. [Upstream stdio deployment limits](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/configuration.md#stdio-deployment-limits)
+* The defaults run as UID `99` and GID `100` (`nobody:users` on Unraid) with a mode `0700` appdata directory. Mode `0700` still permits other processes running as the same UID to access the directory. To isolate further, substitute a dedicated numeric `UID:GID` when creating appdata and in the Unraid template's **Extra Parameters** (Advanced View), Docker Compose (`.env`), or `docker run`.
+* Plaintext secrets are stored in `/config/bambu/cloud.json` (Bambu access/refresh tokens; discovery also writes `printers.json`), `/config/runtime-key` (mode `0600`), and optionally `/config/bambu/cameras.json` (LAN IP and access code). Protect appdata and backups as secrets.
+
+## Alternative deployment methods
+
+### Build locally on Unraid (without GHCR)
+
+From a checkout on Unraid, prepare the dedicated appdata directory, build the local image, and install the checked-in template (which points to `bambu-mcp:local`):
+
+```sh
+install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+docker build --platform linux/amd64 -t bambu-mcp:local .
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+cp unraid/bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
+```
+
+Under **Docker → Add Container → Template**, select **bambu-mcp**, set the OpenAI tunnel ID, and apply.
+
+### Docker Compose
+
+With the Compose plugin installed, copy the example environment file once, set `CONTROL_PLANE_TUNNEL_ID` (and `IMAGE` if using a published GHCR tag instead of `bambu-mcp:local`), and start the service. Keep the runtime API key and Bambu password out of `.env`.
+
+```sh
+install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+cp -n .env.example .env
+nano .env
+docker compose up -d --no-build
+```
+
+Build first (`docker build --platform linux/amd64 -t bambu-mcp:local .`) if using the default `IMAGE=bambu-mcp:local`.
+
+### Plain Docker
+
+Substitute a published GHCR image tag in place of `bambu-mcp:local` if not building locally. Paste the non-secret tunnel ID when prompted:
+
+```sh
+install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
+read -r -p 'OpenAI tunnel ID: ' CONTROL_PLANE_TUNNEL_ID
+docker run -d --name bambu-mcp --init --user 99:100 --restart unless-stopped \
+  --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+  -v /mnt/user/appdata/bambu-mcp:/config \
+  -e CONTROL_PLANE_TUNNEL_ID="$CONTROL_PLANE_TUNNEL_ID" \
+  -e ENABLE_START_PRINT=false bambu-mcp:local
+```
+
+### Private GHCR pulls on Unraid
+
+If your GHCR package is private, authenticate Docker before pulling or upgrading:
+
+```sh
+docker login ghcr.io
+```
+
+Enter your GitHub username and a classic personal access token with `read:packages` and access to the package. If Unraid loses registry credentials on reboot, sign in again before pulling an update. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+
+## Login details, external secret managers, and key rotation
+
+* `bambu login` asks for the Bambu region and the account used in Bambu Handy. The default login method sends an email code; the password method hides input and upstream's CLI handles email verification or authenticator challenges. Always enter codes in a private console.
+* `bambu tunnel-key` hides input and atomically writes `/config/runtime-key` (mode `0600`).
+* **External secret manager:** Mount your key file read-only so it is readable by the container UID, and set `TUNNEL_KEY_FILE` to its absolute container path. The runtime receives only `--control-plane.api-key file:/path`. Although upstream accepts a literal key in `CONTROL_PLANE_API_KEY`, Docker environment values are visible in container inspection and can be inherited by child processes; this entrypoint requires a file.
+* **Rotating the runtime key:** Run `bambu tunnel-key` again (or update the mounted `TUNNEL_KEY_FILE` at its source), restart `bambu-mcp`, verify polling with `bambu diagnose`, and then revoke the old key in [Platform API keys](https://platform.openai.com/settings/organization/api-keys).
+
+## Start a file already on the SD card (`start_print`)
+
+Set `ENABLE_START_PRINT=true` in the Unraid template or Compose environment. Apply the template (or run `docker compose up -d --no-build --force-recreate`, or recreate the plain Docker container with the same mount), then refresh the tool list in ChatGPT. To disable printing, restore `false` and recreate.
+
+The server registers exactly one write tool, `start_print`, only when explicitly enabled. It requires **one cloud printer ID, the exact directory, and a sliced filename**. For a sliced `.3mf` it also requires the 1-based `plate` and the slicer-to-AMS `ams_mapping`. These go directly to upstream cloud MQTT print handling, avoiding upstream's FTP auto-detection against the cloud broker. Example shape of a **real write request**:
+
+```json
+{"printer":"cloud-YOUR_SERIAL","file":"bracket.gcode.3mf","path":"/cache/","plate":1,"ams_mapping":[0],"use_ams":true}
+```
+
+Use the actual directory, plate, and material mapping for your job. A sliced `.gcode` file takes the same `printer`, `path`, and `file` fields. Uploading, slicing, arbitrary G-code, bulk starts, and signing are outside the exposed catalog.
+
+Tool annotations describe an action to the client; registration controls availability, and ChatGPT's confirmation behavior depends on workspace settings. Verify the printer, clear bed, and file before authorizing a start. After a timeout, inspect actual printer state before retrying. Account permissions, firmware authorization, and model-specific SD paths can prevent the printer from accepting a start even when status works.
+
+## Optional SD listing and chamber camera (`list_files`, `get_camera_frame`)
+
+Assign the printer a stable IPv4 address reachable from the container. In the container's Unraid Console, run the command below using the printer's **serial without the `cloud-` prefix** and its IPv4 address, enter its eight-character WLAN access code at the hidden prompt, then restart the container and refresh ChatGPT's tool list. Repeat for additional printers.
+
+```sh
+bambu lan YOUR_SERIAL 192.168.1.50
+```
+
+This stores the IP and access code in `/config/bambu/cameras.json`, keyed by serial. When at least one entry exists, the server registers `list_files` and `get_camera_frame`, both accepting a specific `cloud-SERIAL`. Targets and credentials come from local configuration because cloud-discovered printer records carry a broker hostname and an empty LAN access code (so calling the unmodified upstream file-list handler against cloud records would fail).
+
+* **SD card (`list_files`):** Uses upstream implicit FTPS on TCP 990 plus the printer's passive data port. Try listing `/` and then `/cache/`. Firmware must allow local FTPS in cloud mode; if unavailable, a known SD path can still be supplied to `start_print`.
+* **Camera (`get_camera_frame`):** Returns one JPEG over TCP 6000 on supported A1, A1 Mini, P1P, and P1S models with **LAN Mode Liveview** enabled. RTSP models such as X1/H2 use a different protocol. These tools use upstream LAN TLS clients that accept the printer's self-signed certificate; use a trusted LAN and verify the configured IP. [Upstream camera implementation](https://github.com/dylansantwani/bambu-cloud-mcp/blob/958e3f00b37d2853ba145d5e112aa910b4aa3d28/src/camera-client.ts)
+
+## Diagnostics and health semantics
+
+| Observation | What to check |
+| --- | --- |
+| Setup incomplete | Run `docker logs --tail 50 bambu-mcp` and `docker exec bambu-mcp bambu check`. Check appdata ownership, mode `0700`, and configured UID:GID. Restart after login/key setup; recreate after environment changes. |
+| Tunnel unhealthy | `bambu diagnose` in Console shows runtime readiness, MCP observations, and poll state. Check the key file, tunnel ID, organization, **Tunnels Read + Use** permission, DNS, clock, and outbound HTTPS to `api.openai.com`. |
+| Healthy but no tools or printers | Docker health requires the runtime's ready flag, a running stdio child, and an observed successful poll with no current poll failures. Stdio protocol evidence appears after client discovery. Then use `list_printers` and `get_status` to verify Bambu separately. Check workspace association and plugin/tool permissions. |
+| Login fails or no cloud printers connect | Verify Bambu Handy account, binding, region, printer online status, outbound HTTPS to Bambu account services, and TLS MQTT on TCP 8883 to the regional broker. Retry `bambu login` for expired credentials. Restart to rerun discovery after an outage. |
+| LAN reads fail | Check model, IP reservation, access code, Liveview/FTPS support, VLAN routing, and passive FTPS firewall rules. Keep the container on bridge networking. |
+| Print rejected | Inspect the returned printer reply, SD directory, sliced file, and firmware authorization. Use the vendor-supported workflow when firmware rejects a third-party command. |
+
+`bambu health` exits zero for tunnel readiness/polling and nonzero while unavailable. `bambu check` is an offline configuration check. Docker's restart policy restarts an exited service, while an unhealthy healthcheck probe alone does not trigger a restart. Keep runtime debug and raw HTTP logging off when working with credentials. [Official health semantics](https://github.com/openai/tunnel-client/blob/v0.0.22/docs/health.md)
+
+## Upgrading a running container
+
+Back up `/mnt/user/appdata/bambu-mcp` securely before upgrading. Because stdio allows only one active runtime per tunnel ID:
+
+1. Stop the existing `bambu-mcp` container first.
+2. In Unraid, choose **Edit**, change **Repository** to the new image tag and click **Apply**. This recreates the container with its saved tunnel ID, appdata path and tool settings. For a moving tag such as `:latest`, use the Docker tab's image update action when a new image is available.
+3. Run `docker exec bambu-mcp bambu diagnose` and test `get_status` from ChatGPT.
+
+For Compose with a published image, set `IMAGE` in `.env`, run `docker compose pull`, then `docker compose up -d --no-build`. For plain Docker, pull the new image, remove the stopped container, and repeat the original run command with the new image and the same settings and bind mount.
+
+## Build inputs, licensing, and provenance
+
+| Input | Pin and packaging |
+| --- | --- |
+| Bambu MCP | Package 2.0.0, commit `958e3f00b37d2853ba145d5e112aa910b4aa3d28`. Upstream has no published Git tag or GitHub release at this revision. Built from a checksum-verified archive using its npm lockfile. [Pinned source](https://github.com/dylansantwani/bambu-cloud-mcp/tree/958e3f00b37d2853ba145d5e112aa910b4aa3d28) |
+| OpenAI tunnel | Official `tunnel-client-runtime` v0.0.22 Linux amd64 release ZIP with pinned SHA-256. The narrow binary provides `run`, `--help`, and `--version`; this image supplies its own setup and diagnostic commands. [Release assets and checksums](https://github.com/openai/tunnel-client/releases/tag/v0.0.22) |
+| Base image | Digest-pinned Node 22 Bookworm slim. The CA bundle comes from Debian at build time and can change on a fresh build. The final runtime stage includes that bundle, compiled JS, production dependencies, and tunnel binary; `npm ci`, TypeScript compilation, and `unzip` run only in build stages. |
+
+The packaging entrypoint registers a limited tool catalog and calls upstream discovery, login, status, FTPS, camera, and MQTT functions. The build enables TLS certificate validation (`rejectUnauthorized: true`) for cloud MQTT and omits upstream's signing key module.
+
+* **Bambu MCP licensing:** Upstream's MIT license, README, and attribution to `griches` are included in `/opt/bambu`. The fork describes its MIT grant for original additions and notes licensing uncertainty for the inherited base; the base README currently labels itself MIT. Review that provenance before redistributing a combined image. [Fork credits and license](https://github.com/dylansantwani/bambu-cloud-mcp/blob/958e3f00b37d2853ba145d5e112aa910b4aa3d28/README.md#license) · [Base repository](https://github.com/griches/bambu-mcp#license)
+* **OpenAI tunnel licensing:** The Apache-2.0 tunnel license, `NOTICE`, dependency notices, and SPDX inventory are included in `/opt/tunnel`. [Tunnel license](https://github.com/openai/tunnel-client/blob/v0.0.22/LICENSE)
+
+## Updating pins, local testing, and CI publishing
+
+To update upstream inputs:
+
+1. Inspect the new Bambu commit, lockfile, license, auth store, MQTT, and tool implementations; download its codeload archive and compute `sha256sum`.
+2. Verify the new official `tunnel-client-runtime` ZIP against its release checksum, inspect `run --help`, and verify stdio and health semantics.
+3. Update URLs, checksums, and (if needed) the Node base digest in `Dockerfile`, and update the pinned versions above.
+4. Build and run the same offline smoke suite used in CI:
+
+```sh
+docker compose config --quiet
+docker build --platform linux/amd64 -t bambu-mcp:local .
+tests/run.sh
+```
+
+The smoke suite uses disposable appdata, synthetic credentials, mock login and printer interfaces, and a loopback poll fixture inside containers with external networking disabled.
+
+### GitHub Actions CI and publishing
+
+New GHCR packages default to private, even for a public source repository. For anonymous Unraid installs, after the first successful publish open the package’s **Package settings → Change visibility → Public**. Verify with a signed-out Docker client by pulling the exact image from the generated XML before distributing the template. A private package requires the registry login described above. [GitHub Container Registry visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images)
+
+* **Pushes to other branches and pull requests:** Run validation and the offline smoke suite only. No GHCR package or release is published.
+* **Pushes to `main`:** Each passing push publishes `sha-<12-char-sha>` and a matching template. The current branch head also updates `:main`.
+* **Pushed release tags:** Use a Docker-compatible `v*` tag such as `v1.0.0`. After tests pass, the `publish` job pushes the tested image to GHCR under the release tag and uploads a generated installable `my-bambu-mcp.xml` (rendered by `unraid/render-template.py` with that exact GHCR tag) in the `unraid-template` Actions artifact. The highest stable `vMAJOR.MINOR.PATCH` Git tag also publishes `:latest`. Prereleases and backfilled older versions keep their version tags. The `release` job then attaches `my-bambu-mcp.xml` to the corresponding GitHub Release (creating the release if missing).
+* **Manual publish runs (`workflow_dispatch` with `publish` enabled):** After tests pass, publishes the tested image to GHCR under a commit-specific tag (`sha-<12-char-sha>`) and uploads the matching generated `my-bambu-mcp.xml` in the `unraid-template` Actions artifact.
+
+## Reference links
+
+* [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+* [ChatGPT custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+* [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels)
+* [Platform API keys](https://platform.openai.com/settings/organization/api-keys)

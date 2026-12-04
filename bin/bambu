@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+umask 077
+cd /opt/bambu
+key=${TUNNEL_KEY_FILE:-/config/runtime-key}
+fail() { echo "$*" >&2; exit 1; }
+tty_required() { [ -t 0 ] && [ -t 1 ] || fail 'Run this command from an interactive console (docker exec -it).'; }
+config_dir() {
+    [ -d /config ] && [ -w /config ] && [ "$(stat -c %a /config)" = 700 ] ||
+        fail 'Mount a writable, mode 0700 /config owned by the configured UID:GID.'
+    mkdir -p "$BAMBU_MCP_CONFIG_DIR"
+}
+check() {
+    config_dir
+    case ${ENABLE_START_PRINT:-false} in true|false) ;; *) fail 'ENABLE_START_PRINT must be true or false.' ;; esac
+    node -e 'if (!/^tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}$/.test(process.env.CONTROL_PLANE_TUNNEL_ID || "")) process.exit(1)' ||
+        fail 'Set CONTROL_PLANE_TUNNEL_ID to the complete ID from Platform, then recreate the container.'
+    [ -f "$key" ] && [ -r "$key" ] && [ -s "$key" ] || fail 'Missing runtime key. Run bambu tunnel-key.'
+    node -e 'try {const c=JSON.parse(require("fs").readFileSync(process.env.BAMBU_MCP_CONFIG_DIR+"/cloud.json")); if(c.username && c.accessToken && c.region) process.exit(0)} catch {} process.exit(1)' ||
+        fail 'Missing or invalid Bambu credentials. Run bambu login.'
+}
+read_secret() {
+    tty_required
+    saved=$(stty -g)
+    trap 'stty "$saved"' EXIT
+    trap 'exit 1' HUP INT TERM
+    stty -echo
+    printf '%s: ' "$1" >&2
+    IFS= read -r secret
+    stty "$saved"
+    printf '\n' >&2
+    [ -n "$secret" ] || fail 'Empty input.'
+}
+case ${1:-serve} in
+    serve)
+        # A stopped container has no Unraid console. Park for setup, then an explicit restart.
+        if ! (check); then
+            echo 'Setup incomplete. Run bambu check after setup, then restart bambu-mcp.' >&2
+            exec sleep infinity
+        fi
+        exec /opt/tunnel/tunnel-client-runtime run \
+            --control-plane.api-key "file:$key" \
+            --mcp.command 'node /opt/bambu/server.mjs' \
+            --health.listen-addr 127.0.0.1:8080
+        ;;
+    check) check; echo 'Local configuration present.' ;;
+    login) config_dir; tty_required; exec node dist/login-cli.js ;;
+    tunnel-key)
+        config_dir
+        [ "$key" = /config/runtime-key ] || fail 'Update the externally mounted TUNNEL_KEY_FILE at its source.'
+        read_secret 'Restricted OpenAI tunnel runtime key'
+        tmp=$(mktemp /config/.runtime-key.XXXXXX)
+        trap 'rm -f "$tmp"' EXIT
+        printf '%s\n' "$secret" > "$tmp"
+        mv -f "$tmp" "$key"
+        echo 'Key saved. Restart the container to use it.'
+        ;;
+    lan)
+        [ "$#" = 3 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4'
+        config_dir
+        read_secret 'Printer WLAN access code'
+        printf '%s' "$secret" | node lan.mjs "$2" "$3"
+        ;;
+    health|diagnose) exec node health.mjs "$1" ;;
+    *) fail 'Commands: serve | check | login | tunnel-key | lan SERIAL IPV4 | health | diagnose' ;;
+esac
