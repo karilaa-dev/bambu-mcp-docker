@@ -51,6 +51,21 @@ If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bam
 
 Restart the container from the Unraid Docker tab. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
 
+### Find your Bambu account ID
+
+If `bambu login` asks for your account ID, open **Bambu Studio** on a computer signed in to the same Bambu account. Choose **Help → Show Configuration Folder**, then open `user`. At the Unraid console prompt, enter the numeric folder name. For example, if the folder is `user/12345678`, enter `12345678`.
+
+You can also open the folder directly. For beta builds or custom locations, use the Help menu.
+
+| Platform | Default folder |
+| --- | --- |
+| Windows (press **Win+R**) | `%APPDATA%\BambuStudio\user\` |
+| macOS (in Finder, press **Shift+Command+G**) | `~/Library/Application Support/BambuStudio/user/` |
+| Linux (native or AppImage) | `~/.config/BambuStudio/user/`, or `$XDG_CONFIG_HOME/BambuStudio/user/` if set |
+| Linux (Flatpak, from the host file manager) | `~/.var/app/com.bambulab.BambuStudio/config/BambuStudio/user/` |
+
+If several numeric folders appear, open `BambuStudio.conf` in the configuration folder and look for `preset_folder`. When set, its numeric value identifies the signed-in account’s folder. Leave the console prompt blank to cancel if you cannot confirm the ID.
+
 ## 4. Verify and connect ChatGPT
 
 1. After the first control-plane poll, run this in the Unraid host terminal.
