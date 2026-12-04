@@ -15,7 +15,7 @@ By default, ChatGPT can list printers and read status and firmware versions. Sta
 
 Use the generated `my-bambu-mcp.xml`. Its Repository field already points to the tested image in GHCR.
 
-* **Tagged release.** Download `my-bambu-mcp.xml` from the corresponding **GitHub Release** (or the run's `unraid-template` Actions artifact).
+* **Tagged release.** Download `my-bambu-mcp.xml` from the corresponding **GitHub Release**.
 * **Manual publish run.** Download the `unraid-template` Actions artifact from the workflow run and unzip `my-bambu-mcp.xml`.
 
 Every tested push to `main` publishes a commit-tagged image and template. Set the Unraid **Repository** tag to `:main` to follow the branch, or `:latest` to follow the highest stable release (for example, `v1.0.0`). Leave the generated tag in place to stay on that build.
@@ -29,10 +29,11 @@ To publish a build manually, open **Actions → Container → Run workflow**, se
 
    ```sh
    install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
-   install -Dm644 my-bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   cp my-bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
    ```
 
-3. **Create the container in the Unraid WebGUI.** Open **Docker → Add Container → Template** and select **bambu-mcp**. Paste your **OpenAI tunnel ID** (`CONTROL_PLANE_TUNNEL_ID`), leave **Enable start_print** as `false` unless you want write access, and click **Apply**. Enable **Autostart** on the Docker tab if desired.
+3. **Create the container in the Unraid WebGUI.** Open **Docker → Add Container → Template** and select **bambu-mcp**. Paste your **OpenAI tunnel ID** (`CONTROL_PLANE_TUNNEL_ID`), leave **Enable start_print** as `false` unless you want write access, and click **Apply**. The template uses Docker’s `unless-stopped` restart policy.
 
 ## 4. First login and tunnel key
 

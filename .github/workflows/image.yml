@@ -23,13 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.template.outputs.image }}
-      publish: ${{ steps.template.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Prepare Unraid template
         id: template
-        env:
-          PUBLISH: ${{ (github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || inputs.publish == true }}
         run: |
           tag=sha-${GITHUB_SHA::12}
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -38,7 +35,6 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$tag"
           python3 unraid/render-template.py "$image" my-bambu-mcp.xml
           echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - name: Build and test the amd64 image
         env:
           REGISTRY_IMAGE: ${{ steps.template.outputs.image }}
@@ -50,11 +46,11 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t bambu-mcp:local -t "$REGISTRY_IMAGE" .
           tests/run.sh
-      - if: steps.template.outputs.publish == 'true'
+      - if: &publish_image (github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
         env:
           REGISTRY_IMAGE: ${{ steps.template.outputs.image }}
         run: docker save "$REGISTRY_IMAGE" | gzip > image.tar.gz
-      - if: steps.template.outputs.publish == 'true'
+      - if: *publish_image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tested-image
@@ -71,7 +67,7 @@ jobs:
     concurrency:
       group: ghcr-publish
       queue: max
-    if: needs.test.outputs.publish == 'true'
+    if: *publish_image
     runs-on: ubuntu-latest
     permissions:
       packages: write

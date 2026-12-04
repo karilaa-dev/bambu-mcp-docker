@@ -19,7 +19,8 @@ From a checkout on Unraid, prepare the dedicated appdata directory, build the lo
 ```sh
 install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
 docker build --platform linux/amd64 -t bambu-mcp:local .
-install -Dm644 unraid/bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+cp unraid/bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
 ```
 
 Under **Docker → Add Container → Template**, select **bambu-mcp**, set the OpenAI tunnel ID, and apply.
@@ -114,8 +115,10 @@ This stores the IP and access code in `/config/bambu/cameras.json`, keyed by ser
 Back up `/mnt/user/appdata/bambu-mcp` securely before upgrading. Because stdio allows only one active runtime per tunnel ID:
 
 1. Stop the existing `bambu-mcp` container first.
-2. Update the image tag in Unraid's container **Repository** field (or replace `/boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml` with the new release's template and recreate using the same appdata mount).
-3. Start the updated container, verify `docker exec bambu-mcp bambu diagnose`, and test a read tool (`list_printers` or `get_status`) from ChatGPT.
+2. In Unraid, choose **Edit**, change **Repository** to the new image tag and click **Apply**. This recreates the container with its saved tunnel ID, appdata path and tool settings. For a moving tag such as `:latest`, use the Docker tab's image update action when a new image is available.
+3. Run `docker exec bambu-mcp bambu diagnose` and test `get_status` from ChatGPT.
+
+For Compose with a published image, set `IMAGE` in `.env`, run `docker compose pull`, then `docker compose up -d --no-build`. For plain Docker, pull the new image, remove the stopped container, and repeat the original run command with the new image and the same settings and bind mount.
 
 ## Build inputs, licensing, and provenance
 
