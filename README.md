@@ -2,53 +2,56 @@
 
 # Bambu Cloud MCP for Unraid
 
-Connect ChatGPT to printers on your Bambu Cloud account. Unraid pulls one x86-64 image from GitHub Container Registry (GHCR). The OpenAI tunnel connects outbound over HTTPS, so you can keep the printer in cloud mode and leave inbound ports closed.
+Connect ChatGPT to printers on your Bambu Cloud account. Unraid pulls the public x86-64 image (`ghcr.io/karilaa-dev/bambu-mcp-docker:latest`) directly from GitHub Container Registry (GHCR). The OpenAI tunnel connects outbound over HTTPS, so you can keep the printer in cloud mode and leave inbound ports closed.
 
 By default, ChatGPT can list printers and read status and firmware versions. Starting a sliced file already on the printer, listing the SD card and viewing a chamber snapshot are optional. Everyone with access to the plugin uses the same Bambu account.
 
 ## 1. Create an OpenAI tunnel and runtime key
 
 1. Create or select a tunnel linked to your Platform organization and ChatGPT workspace, then copy its complete `tunnel_…` ID. Managing tunnels requires **Tunnels Read + Manage**. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels)
-2. Create a restricted runtime API key with **Tunnels Read + Use**. Save it for the hidden `bambu tunnel-key` prompt. The person selecting the tunnel in ChatGPT also needs **Tunnels Read + Use**. [Platform API keys](https://platform.openai.com/settings/organization/api-keys) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+2. Create a restricted runtime API key with **Tunnels Read + Use**. The person selecting the tunnel in ChatGPT also needs **Tunnels Read + Use**. [Platform API keys](https://platform.openai.com/settings/organization/api-keys) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
-## 2. Download the Unraid template
+## 2. Install or update on Unraid
 
-Use the generated `my-bambu-mcp.xml`. Its Repository field already points to the tested image in GHCR.
+### First install
 
-* **Tagged release.** Download `my-bambu-mcp.xml` from the corresponding **GitHub Release**.
-* **Manual publish run.** Download the `unraid-template` Actions artifact from the workflow run and unzip `my-bambu-mcp.xml`.
+In the Unraid terminal, fetch the template without overwriting an existing user template:
 
-Every tested push to `main` publishes a commit-tagged image and template. Set the Unraid **Repository** tag to `:main` to follow the branch, or `:latest` to follow the highest stable release (for example, `v1.0.0`). Leave the generated tag in place to stay on that build.
+```sh
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+if [ ! -e /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml ]; then
+  curl -fsSL https://raw.githubusercontent.com/karilaa-dev/bambu-mcp-docker/main/unraid/bambu-mcp.xml \
+    -o /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
+fi
+```
 
-To publish a build manually, open **Actions → Container → Run workflow**, select **Publish the tested image and Unraid template**, then run it. The workflow must be on the default branch for manual dispatch.
+Then open **Docker → Add Container → Template**, select **bambu-mcp**, and configure:
 
-## 3. Install on Unraid
+* **OpenAI tunnel ID** (`CONTROL_PLANE_TUNNEL_ID`): paste your `tunnel_…` ID.
+* **OpenAI runtime API key** (`CONTROL_PLANE_API_KEY`, optional, masked): paste your restricted **Tunnels Read + Use** key. When set, it takes precedence over `bambu tunnel-key`, and can be read from the container environment and Unraid's saved template. Alternatively, leave it blank and run `bambu tunnel-key` in Console.
+* **Enable start_print** (`ENABLE_START_PRINT`): leave as `false` unless you want write access.
 
-1. Public images pull anonymously. For a private package, run `docker login ghcr.io` in the Unraid terminal. Enter your GitHub username and a classic personal access token with `read:packages` and access to that package.
-2. Copy the downloaded XML to Unraid. From the directory containing the file, prepare private appdata and install the user template.
+Click **Apply**. The template pulls `ghcr.io/karilaa-dev/bambu-mcp-docker:latest` publicly and uses Docker’s `unless-stopped` restart policy.
 
-   ```sh
-   install -d -m 0700 -o 99 -g 100 /mnt/user/appdata/bambu-mcp
-   mkdir -p /boot/config/plugins/dockerMan/templates-user
-   cp my-bambu-mcp.xml /boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml
-   ```
+### Existing installation
 
-3. **Create the container in the Unraid WebGUI.** Open **Docker → Add Container → Template** and select **bambu-mcp**. Paste your **OpenAI tunnel ID** (`CONTROL_PLANE_TUNNEL_ID`), leave **Enable start_print** as `false` unless you want write access, and click **Apply**. The template uses Docker’s `unless-stopped` restart policy.
+Keep your existing `/boot/config/plugins/dockerMan/templates-user/my-bambu-mcp.xml` instead of overwriting it. In Unraid **Docker**, open **Edit** on `bambu-mcp`, set **Repository** to `ghcr.io/karilaa-dev/bambu-mcp-docker:latest`, and click **Apply**. If your older template does not include the runtime key variable, either add a **Variable** for `CONTROL_PLANE_API_KEY` manually (masked) or continue using `bambu tunnel-key`.
 
-## 4. First login and tunnel key
+## 3. Sign in to Bambu
 
-On first start the container waits for setup. Open **bambu-mcp → Console**. Use your Bambu Handy account for login and enter the OpenAI runtime key at the hidden prompt.
+Bambu login is still required on first start, even when **OpenAI runtime API key** is set in the template. On first start the container waits for setup. Open **bambu-mcp → Console** and sign in with your Bambu Handy account:
 
 ```sh
 bambu login
-bambu tunnel-key
 bambu check
 exit
 ```
 
-Restart the container from the Unraid Docker tab. Protect the appdata directory and its backups. They contain your Bambu and tunnel credentials.
+If you left **OpenAI runtime API key** blank, run `bambu tunnel-key` before `bambu check` to enter the restricted key at a hidden prompt.
 
-## 5. Verify and connect ChatGPT
+Restart the container from the Unraid Docker tab. Protect the appdata directory, its backups, and (if you set the runtime key in the template) the saved Unraid template—they contain your credentials.
+
+## 4. Verify and connect ChatGPT
 
 1. After the first control-plane poll, run this in the Unraid host terminal.
 
