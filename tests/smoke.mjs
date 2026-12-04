@@ -358,11 +358,17 @@ test('camera module supports RTSPS models (X2D/H2D/X1/P2S), redacts Access code,
   assert.equal(enc.status, 0);
   assert.match(enc.stdout, /\bmjpeg\b/);
   await assert.rejects(
-    captureRtspFrame('127.0.0.1', 'secret99', { reportedUrl: 'rtsps://127.0.0.1:1/streaming/live/1', timeoutMs: 3000 }),
+    captureRtspFrame('127.0.0.1', 'secret99', { reportedUrl: 'rtsps://127.0.0.1:1/streaming/live/1', timeoutMs: 3000, cooldownMs: 0 }),
     err => {
       assert.match(err.message, /RTSPS camera capture/);
+      assert.match(err.message, /exit \d+/);
       assert.ok(!err.message.includes('secret99'), 'Access code must be redacted from error messages');
       return true;
     },
   );
+  // Concurrent calls for the same IP share one in-flight RTSPS capture.
+  const first = captureRtspFrame('127.0.0.1', 'secret99', { reportedUrl: 'rtsps://127.0.0.1:1/streaming/live/1', timeoutMs: 3000, cooldownMs: 0 });
+  const second = captureRtspFrame('127.0.0.1', 'secret99', { reportedUrl: 'rtsps://127.0.0.1:1/streaming/live/1', timeoutMs: 3000, cooldownMs: 0 });
+  assert.equal(first, second);
+  await assert.rejects(first);
 });
