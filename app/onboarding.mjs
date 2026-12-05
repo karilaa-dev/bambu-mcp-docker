@@ -88,7 +88,10 @@ export function createPrinterOnboarding(fleet) {
       const probe = new BambuMQTTClient({ host: mqttHostForRegion(region), port: 8883, username, password: result.accessToken, deviceId: serial });
       try {
         await probe.connect();
-        await probe.getVersion();
+        const info = await probe.getVersion();
+        if (info.command !== 'get_version' || !Array.isArray(info.module) || !info.module.some(module => typeof module?.sw_ver === 'string' && module.sw_ver)) {
+          throw new PrinterOwnershipError();
+        }
       } catch {
         throw new PrinterOwnershipError();
       } finally {

@@ -72,3 +72,10 @@
    }
 
    private isH2D(): boolean {
+@@ -192,4 +200,5 @@
+-      const responseHandler = (_receivedTopic: string, payload: Buffer) => {
++      const responseHandler = (receivedTopic: string, payload: Buffer) => {
++        if (receivedTopic !== `device/${this.config.deviceId}/report`) return;
+         try {
+           const response = JSON.parse(payload.toString());
+           const responseData = response[type];

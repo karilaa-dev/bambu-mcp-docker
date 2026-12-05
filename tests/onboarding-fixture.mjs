@@ -1,5 +1,6 @@
 // Only loaded into the OAuth test server inside the network-isolated container.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { BambuMQTTClient } from '/opt/bambu/dist/mqtt-client.js';
 
 const owner = 'owner@example.invalid';
@@ -42,8 +43,22 @@ BambuMQTTClient.prototype.connect = async function () {
   if (this.config.password === 'fixture-offline') throw new Error('MQTT unavailable');
   assert.ok(lan ? this.config.password === 'test1234' : ['fixture-owner', 'fixture-blocked', 'fixture-report'].includes(this.config.password));
   this.connected = true;
-};
-BambuMQTTClient.prototype.getVersion = async function () {
-  if (this.config.password === 'fixture-blocked') throw new Error('No printer response');
-  return { host: this.config.host };
+  this.client = new EventEmitter();
+  this.client.end = () => {};
+  this.client.publish = (topic, message, done) => {
+    assert.equal(topic, 'device/FIXTURE/request');
+    const { info } = JSON.parse(message);
+    assert.equal(info.command, 'get_version');
+    const firmware = { ...info, host: this.config.host, module: [{ name: 'mc', sw_ver: '1.0' }] };
+    const respond = (serial, info) => this.client.emit('message', 'device/' + serial + '/report', Buffer.from(JSON.stringify({ info })));
+    queueMicrotask(() => {
+      done();
+      if (this.config.password === 'fixture-blocked') {
+        respond('OTHER', firmware);
+        respond('FIXTURE', { ...info, command: 'other' });
+      } else {
+        respond('FIXTURE', firmware);
+      }
+    });
+  };
 };
