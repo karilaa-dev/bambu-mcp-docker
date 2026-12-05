@@ -96,12 +96,16 @@ function fakeFtp(initial = {}) {
       const chunks = [];
       for await (const chunk of stream) chunks.push(chunk);
       log.push(['stor', remote]);
-      if (open.failStor) { files.set(remote, Buffer.from('partial')); throw Object.assign(new Error('426 Connection closed'), { code: 426 }); }
+      if (open.failStor) { this.broken = true; files.set(remote, Buffer.from('partial')); throw Object.assign(new Error('426 Connection closed'), { code: 426 }); }
       files.set(remote, Buffer.concat(chunks));
     },
     async size(remote) { return open.wrongSize ? 1 : files.get(remote).length; },
-    async remove(remote) { log.push(['dele', remote]); files.delete(remote); },
-    close() { log.push(['close', target.ip]); },
+    async remove(remote) {
+      // After a failed transfer the original control channel is unusable, as on a real socket error.
+      if (this.broken) throw new Error('Client is closed');
+      log.push(['dele', remote]); files.delete(remote);
+    },
+    close() { this.broken = true; log.push(['close', target.ip]); },
   });
   return { files, log, open };
 }
@@ -193,6 +197,24 @@ test('integrity, structure and transfer failures leave nothing partial behind', 
   ftp.open.wrongSize = false;
   assert.equal((await manager.commit({ upload_id: id })).uploaded, true);
   assert.deepEqual(ftp.files.get('/b.gcode'), GCODE);
+});
+
+test('names collide ignoring case and concurrent begins cannot exceed the limits', async () => {
+  const ftp = fakeFtp({ '/Part.GCODE': GCODE });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const slowOpen = async target => { await gate; return ftp.open(target); };
+  const manager = createUploadManager({ open: slowOpen });
+  const first = begin(manager, GCODE, { file_name: 'a.gcode' });
+  await rejects(begin(manager, GCODE, { file_name: 'A.gcode' }), /already staged/);
+  const second = begin(manager, GCODE, { file_name: 'b.gcode' });
+  await rejects(begin(manager, GCODE, { file_name: 'c.gcode' }), /At most/);
+  assert.equal(manager.sessions.size, MAX_SESSIONS, 'in-flight begins hold their slots');
+  release();
+  const started = await Promise.all([first, second]);
+  started.forEach(({ upload_id }) => manager.cancel({ upload_id }));
+  await rejects(begin(manager, GCODE, { file_name: 'part.gcode' }), /already exists.*ignoring case/);
+  assert.equal(manager.sessions.size, 0, 'a failed begin releases its slot');
 });
 
 test('staging is bounded in count, chunk size and idle time', async () => {

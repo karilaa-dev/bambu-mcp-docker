@@ -149,9 +149,12 @@ export function explainFtpError(err, { ip, serial, accessCode }, storageHint = '
   return `Printer FTPS failed: ${message}.${hint}`;
 }
 
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+
 async function exists(client, directory, file) {
+  // Printer storage is usually FAT32/exFAT, where Part.gcode and part.gcode are the same file.
   const entries = await client.list(directory);
-  return entries.some(entry => entry.name === file);
+  return entries.some(entry => sameName(entry.name, file));
 }
 
 async function remoteSize(client, directory, file) {
@@ -169,7 +172,7 @@ export function createUploadManager({ open = openPrinterFtps, now = Date.now, st
 
   function purge() {
     for (const [id, session] of sessions) {
-      if (!session.busy && now() - session.touched > SESSION_IDLE_MS) sessions.delete(id);
+      if (!session.busy && !session.reserved && now() - session.touched > SESSION_IDLE_MS) sessions.delete(id);
     }
   }
 
@@ -177,6 +180,7 @@ export function createUploadManager({ open = openPrinterFtps, now = Date.now, st
     purge();
     const session = sessions.get(id);
     if (!session) fail('Unknown or expired upload_id. Uploads expire after 15 idle minutes; call begin_sd_upload again.');
+    if (session.reserved) fail('This upload is still being started. Wait for begin_sd_upload to finish.');
     if (session.busy) fail('This upload is already being committed. Wait for that call to finish.');
     session.touched = now();
     return session;
@@ -206,6 +210,18 @@ export function createUploadManager({ open = openPrinterFtps, now = Date.now, st
     }
   }
 
+  async function removeQuietly(target, remote) {
+    let fresh;
+    try {
+      fresh = await open(target);
+      await fresh.remove(remote, true);
+    } catch {
+      console.error(`Could not remove partial upload ${remote}; delete it from the printer.`);
+    } finally {
+      fresh?.close();
+    }
+  }
+
   async function begin({ target, printer, file_name, size_bytes, sha256: digest, directory }) {
     purge();
     const kind = validateFileName(file_name);
@@ -216,21 +232,30 @@ export function createUploadManager({ open = openPrinterFtps, now = Date.now, st
     if (!/^[0-9a-f]{64}$/i.test(digest ?? '')) fail('sha256 must be the 64-character hex SHA-256 of the whole file.');
     if (sessions.size >= MAX_SESSIONS) fail(`At most ${MAX_SESSIONS} uploads can be staged at once. Commit or cancel_sd_upload an existing upload first.`);
     for (const other of sessions.values()) {
-      if (other.target.serial === target.serial && other.directory === dir && other.file === file_name) {
+      if (other.target.serial === target.serial && sameName(other.directory, dir) && sameName(other.file, file_name)) {
         fail(`An upload of ${joinRemote(dir, file_name)} is already staged (upload_id ${other.id}). Continue or cancel it.`);
       }
     }
-    // Fail fast on credentials, TLS, missing folders and name collisions before any bytes are sent.
-    await withPrinter(target, async client => {
-      if (await exists(client, dir, file_name)) {
-        fail(`${joinRemote(dir, file_name)} already exists on the printer. Uploads never overwrite; choose a different file_name.`);
-      }
-    });
+    // Reserve the slot and name before awaiting the printer so concurrent begins cannot exceed the limits.
     const id = randomUUID();
-    sessions.set(id, {
+    const session = {
       id, target, printer, kind, directory: dir, file: file_name, size: size_bytes,
-      sha256: digest.toLowerCase(), chunks: [], received: 0, hash: createHash('sha256'), touched: now(), busy: false,
-    });
+      sha256: digest.toLowerCase(), chunks: [], received: 0, hash: createHash('sha256'), touched: now(), busy: false, reserved: true,
+    };
+    sessions.set(id, session);
+    try {
+      // Fail fast on credentials, TLS, missing folders and name collisions before any bytes are sent.
+      await withPrinter(target, async client => {
+        if (await exists(client, dir, file_name)) {
+          fail(`${joinRemote(dir, file_name)} already exists on the printer (names are compared ignoring case). Uploads never overwrite; choose a different file_name.`);
+        }
+      });
+    } catch (err) {
+      sessions.delete(id);
+      throw err;
+    }
+    session.reserved = false;
+    session.touched = now();
     return {
       upload_id: id, printer, destination: joinRemote(dir, file_name), size_bytes, next_offset: 0,
       max_chunk_bytes: MAX_CHUNK_BYTES,
@@ -293,8 +318,10 @@ export function createUploadManager({ open = openPrinterFtps, now = Date.now, st
           const size = await remoteSize(client, directory, file);
           if (size !== data.length) fail(`Printer reports ${size ?? 'no'} bytes for ${remote} after upload, expected ${data.length}.`);
         } catch (err) {
-          // The name was free before STOR, so any partial file here is ours to remove.
-          await client.remove(remote, true).catch(() => {});
+          // The name was free before STOR, so any partial file is ours to remove. Use a fresh
+          // connection: after a timeout or socket error the original control channel is unusable.
+          client.close();
+          await removeQuietly(target, remote);
           throw err;
         }
       });
