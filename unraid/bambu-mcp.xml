@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Expose Bambu Lab printer tools over MCP at http://HOST:PORT/mcp. The endpoint allows unauthenticated access to the configured printers. For Bambu Cloud, run bambu login in Console and restart. For LAN features (or LAN-only mode), fill in Printer serial, Printer LAN IP, and Printer Access code here.</Overview>
+  <Overview>Expose Bambu Lab printer tools over MCP at http://HOST:PORT/mcp. The app handles OAuth sign-in. Place oauth.json in the appdata directory and forward the full HTTPS origin to the container. For Bambu Cloud, run bambu login in Console and restart. For LAN features (or LAN-only mode), fill in Printer serial, Printer LAN IP, and Printer Access code here.</Overview>
   <ExtraParams>--user 99:100 --init --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --restart=unless-stopped</ExtraParams>
   <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Persistent settings and credentials. The container needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
   <Config Name="MCP HTTP port" Target="8000" Default="8000" Mode="tcp" Description="Host port for the MCP endpoint at /mcp." Type="Port" Display="always" Required="true" Mask="false">8000</Config>

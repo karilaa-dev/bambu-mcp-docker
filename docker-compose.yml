@@ -19,6 +19,8 @@ services:
     ports:
       - "${MCP_BIND:-127.0.0.1}:${MCP_PORT:-8000}:8000"
     environment:
+      BAMBU_OAUTH_CONFIG:
+      BAMBU_ALLOW_UNAUTHENTICATED:
       MCP_ALLOWED_ORIGIN:
       BAMBU_APP_PRIVATE_KEY:
       BAMBU_APP_CERTIFICATE:

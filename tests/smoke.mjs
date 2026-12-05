@@ -22,7 +22,7 @@ test('CLI help and configuration checks are available before startup', () => {
   assert.equal(cli('health').status, 1);
 });
 
-test('HTTP clients discover exactly the upstream tool definitions', async () => {
+test('HTTP clients discover the upstream tool definitions with read/write annotations', async () => {
   await withHttpServer({}, async client => {
     assert.equal(cli('health').status, 0);
     const upstream = new Client({ name: 'reference', version: '1' });
@@ -33,7 +33,17 @@ test('HTTP clients discover exactly the upstream tool definitions', async () => 
       }));
       const [actual, expected, pong] = await Promise.all([client.listTools(), upstream.listTools(), peer.ping()]);
       assert.equal(actual.tools.length, 31);
-      assert.deepEqual(actual, expected);
+      const readOnly = actual.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name).sort();
+      assert.deepEqual(readOnly, ['cloud_status', 'get_camera_frame', 'get_status', 'get_version', 'list_files', 'list_printers']);
+      for (const tool of actual.tools) {
+        assert.equal(typeof tool.annotations.readOnlyHint, 'boolean', tool.name);
+        assert.equal(typeof tool.annotations.destructiveHint, 'boolean', tool.name);
+        assert.equal(typeof tool.annotations.openWorldHint, 'boolean', tool.name);
+      }
+      assert.equal(actual.tools.find(tool => tool.name === 'delete_file').annotations.destructiveHint, true);
+      assert.equal(actual.tools.find(tool => tool.name === 'get_camera_frame').annotations.openWorldHint, true);
+      const upstreamTools = actual.tools.map(({ annotations, ...definition }) => definition);
+      assert.deepEqual({ ...actual, tools: upstreamTools }, expected);
       assert.deepEqual(pong, {});
     } finally {
       await upstream.close();
@@ -117,6 +127,9 @@ test('LAN environment settings configure a printer and validate its address and 
   await withHttpServer({ ...env, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' }, async client => {
     const list = await client.callTool({ name: 'list_printers', arguments: {} });
     assert.match(list.content[0].text, /lan-FIXTURE/);
+    const camera = await client.callTool({ name: 'get_camera_frame', arguments: { printer: 'lan-FIXTURE', ip: '192.0.2.2' } });
+    assert.equal(camera.isError, true);
+    assert.match(camera.content[0].text, /Pass access_code/);
     const id = 'lan-FIXTURE';
     const replacement = { id, name: 'Other', host: '192.0.2.2', serial_number: 'OTHER', access_code: 'test1234' };
     for (const [name, args] of [['add_printer', replacement], ['remove_printer', { id }]]) {

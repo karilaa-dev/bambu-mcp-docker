@@ -4,9 +4,13 @@
 
 The server listens on container port 8000 and accepts MCP requests at `/mcp`. Compose publishes the port on host loopback by default. If a client sends an `Origin` header, set `MCP_ALLOWED_ORIGIN` to the exact trusted origin.
 
-Persist `/config` across upgrades. It holds Bambu cloud tokens, printer addresses and LAN access codes. The default container user is `99:100`. Grant it read access to files for `upload_file` and write access to the directory for `download_file`. Both tools resolve their local paths inside `/files`.
+Persist `/config` across upgrades. It holds Bambu cloud tokens, printer addresses, LAN access codes, the OAuth configuration and the app’s OAuth token database. The default container user is `99:100`. Grant it read access to files for `upload_file` and write access to the directory for `download_file`. Both tools resolve their local paths inside `/files`.
 
-For existing installations, reuse your appdata mount, recreate the container with the HTTP port published, and point the client at `/mcp`. Refresh the client’s tool list.
+The default OAuth configuration path is `/config/oauth.json`; override it with `BAMBU_OAUTH_CONFIG`. Keep this credential file private and readable by the container user. Missing or invalid credentials prevent normal startup. For isolated local use, `BAMBU_ALLOW_UNAUTHENTICATED=true` explicitly enables the old unauthenticated mode when the default configuration is absent.
+
+The app persists hashed access and refresh tokens in `/config/oauth-tokens.sqlite`. Access tokens last one hour. Each refresh replaces the token pair and renews the 30-day refresh window. To invalidate all grants, rotate the OAuth client secret or user password and restart the app.
+
+The public HTTPS proxy must forward the discovery, authorization, sign-in and token endpoints along with `/mcp`. If replacing a separate OAuth gateway, switch the proxy upstream to the app and reconnect the client. Metadata advertises the configured public origin regardless of the internal Docker address. Use the exact callback from the client setup. [ChatGPT OAuth guidance](https://developers.openai.com/plugins/build/auth)
 
 ## Printer setup
 
@@ -19,7 +23,7 @@ For existing installations, reuse your appdata mount, recreate the container wit
 
 ## Diagnostics and testing
 
-`GET /health` checks the HTTP service. `docker exec bambu-mcp bambu check` validates the printer configuration. Call `list_printers` and `get_status` to verify connectivity. An HTTP 405 from opening `/mcp` in a browser is expected. Use a Streamable HTTP MCP client to call tools.
+`GET /health` checks the HTTP service. `docker exec bambu-mcp bambu check` validates the printer configuration. Call `list_printers` and `get_status` to verify connectivity. An anonymous request to protected `/mcp` returns 401 with a Bearer challenge. Use a Streamable HTTP MCP client to call tools.
 
 ```sh
 docker compose config --quiet

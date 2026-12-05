@@ -6,13 +6,15 @@ import { StreamableHTTPClientTransport } from '/opt/bambu/node_modules/@modelcon
 
 const endpoint = new URL('http://127.0.0.1:8000/mcp');
 
-export async function connectClient() {
+export async function connectClient(accessToken) {
   const client = new Client({ name: 'http-test', version: '1' });
-  await client.connect(new StreamableHTTPClientTransport(endpoint));
+  await client.connect(new StreamableHTTPClientTransport(endpoint, {
+    requestInit: accessToken ? { headers: { Authorization: 'Bearer ' + accessToken } } : {},
+  }));
   return client;
 }
 
-export async function withHttpServer(env, run) {
+export async function withListeningServer(env, run) {
   const [command, ...args] = env.NODE_OPTIONS
     ? ['node', '--experimental-test-module-mocks', '/opt/bambu/server.mjs']
     : ['bambu', 'serve'];
@@ -23,18 +25,26 @@ export async function withHttpServer(env, run) {
   const exited = once(server, 'exit');
   let log = '';
   server.stderr.on('data', chunk => { log += chunk; });
-  let client;
   try {
     const deadline = Date.now() + 10000;
     while (!(await fetch(new URL('/health', endpoint)).catch(() => null))?.ok) {
       if (server.exitCode !== null || Date.now() >= deadline) throw new Error('HTTP server failed to start: ' + log);
       await delay(50);
     }
-    client = await connectClient();
-    await run(client);
+    await run();
   } finally {
     server.kill();
     await exited;
-    await client?.close();
   }
+}
+
+export async function withHttpServer(env, run) {
+  await withListeningServer({ BAMBU_ALLOW_UNAUTHENTICATED: 'true', ...env }, async () => {
+    const client = await connectClient();
+    try {
+      await run(client);
+    } finally {
+      await client.close();
+    }
+  });
 }

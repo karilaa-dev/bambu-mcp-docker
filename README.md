@@ -1,20 +1,36 @@
 # Bambu Lab MCP over HTTP
 
-A single Docker container serves the original Bambu MCP app’s 31 tools at `/mcp` over Streamable HTTP. This includes printer management, status, print control, AMS, hardware, G-code, cloud, camera, signing and SD file transfers. The endpoint has no built-in authentication. Any client that can reach it can control the configured printers.
+A single Docker container serves the original Bambu MCP app’s 31 tools at `/mcp` over Streamable HTTP. This includes printer management, status, print control, AMS, hardware, G-code, cloud, camera, signing and SD file transfers. The app authenticates ChatGPT using OAuth and labels its inspection tools read-only. Print starts, file transfers and other actions carry write annotations.
 
 ## Run with Docker
 
-From this checkout:
+Create a private `oauth.json` with the public MCP URL, a predefined OAuth client, and a user login. Use separate, randomly generated values for the client secret and login password. Set the file owner to the container user (default UID 99) and permissions to `0400`.
+
+```json
+{
+  "server_url": "https://bambu.example.com/mcp",
+  "oauth_client_id": "chatgpt",
+  "oauth_client_secret": "<generated client secret>",
+  "login_username": "<username>",
+  "login_password": "<generated login password>",
+  "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]
+}
+```
+
+Use the exact redirect URI shown in ChatGPT. Then run:
 
 ```sh
 docker build -t bambu-mcp:local .
 docker run -d --name bambu-mcp --init \
   -p 127.0.0.1:8000:8000 \
   -v bambu-config:/config -v bambu-files:/files \
+  --mount type=bind,src="$PWD/oauth.json",dst=/config/oauth.json,readonly \
   bambu-mcp:local
 ```
 
-In your MCP client, select **Streamable HTTP** and enter `http://127.0.0.1:8000/mcp`. Containers on the same Docker network can use `http://bambu-mcp:8000/mcp`.
+Forward the full public HTTPS origin to port 8000 so the app can serve both OAuth and MCP. In ChatGPT, enter `server_url`, select **OAuth**, and supply `oauth_client_id` and `oauth_client_secret`. At the app’s sign-in page, enter `login_username` and `login_password`.
+
+When migrating from an external OAuth gateway, reconnect in ChatGPT to authorize with the app and refresh the tool list.
 
 For LAN printing and file transfers, call `add_printer` with a printer ID, name, IP, serial number, model and Access code. You can also configure LAN access from the container console:
 
@@ -49,7 +65,7 @@ Call `start_print` when you’re ready. For example, for plate 1 using AMS tray 
 
 ## Compose and Unraid
 
-For Compose, copy `.env.example` to `.env`, set `CONFIG_DIR` to a writable directory and optionally `FILES_DIR` to your sliced-file directory, then run `docker compose up -d --build`. The host binding defaults to `127.0.0.1:8000`. Set `MCP_BIND` and `MCP_PORT` to change it.
+For Compose, copy `.env.example` to `.env`, place `oauth.json` in the writable `CONFIG_DIR` and optionally `FILES_DIR` to your sliced-file directory, then run `docker compose up -d --build`. The host binding defaults to `127.0.0.1:8000`. Set `MCP_BIND` and `MCP_PORT` to change it.
 
 For Unraid, install the [container template](unraid/bambu-mcp.xml), select the HTTP port, and set the appdata, file directory and printer fields. When installing from this checkout before a published release, build locally and set **Repository** to `bambu-mcp:local`.
 

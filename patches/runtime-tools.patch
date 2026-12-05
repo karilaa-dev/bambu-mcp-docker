@@ -93,16 +93,21 @@
  import { getCamera, setCamera, decodeIp } from "../camera-store.js";
 
  export function registerCameraTools(
-@@ -30,7 +31,7 @@
+@@ -30,7 +31,12 @@
        const serial = conn.config.serialNumber;
 
        // Resolve LAN IP: explicit arg → live status → stored override.
 -      let host = ip;
-+      let host = ip || (conn.config.accessCode ? conn.config.host : undefined);
++      const configuredIp = conn.config.accessCode ? conn.config.host : undefined;
++      const reportedIp = decodeIp(conn.mqtt.getCachedStatus()?.net?.info?.[0]?.ip);
++      if (ip && !access_code && ip !== configuredIp && ip !== reportedIp && ip !== getCamera(serial)?.ip) {
++        throw new Error("Pass access_code when overriding the configured camera address.");
++      }
++      let host = ip || configuredIp;
        if (!host) {
          try {
            const st = await conn.mqtt.requestStatus();
-@@ -64,7 +65,10 @@
+@@ -64,7 +70,10 @@
        }
 
        try {
