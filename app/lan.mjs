@@ -9,4 +9,4 @@ if (!serial || !validLanPrinter(serial, { ip, accessCode })) {
   process.exit(1);
 }
 setCamera(serial, { ip, accessCode, ...(model?.trim() && { model: model.trim() }) });
-console.error('Saved LAN settings. Restart the container and refresh the plugin tools.');
+console.error('Saved LAN settings. Restart the container to connect the printer.');

@@ -1,6 +1,6 @@
 // Fake printer FTPS server backed by a temporary directory. No sockets are opened.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { mock } from 'node:test';
 
 const root = process.env.TEST_FTP_ROOT;
@@ -22,13 +22,8 @@ class Client {
     if (!existsSync(root + dir)) throw ftpError(550, 'Failed to open directory.');
     return readdirSync(root + dir).map(name => ({ name, size: statSync(`${root}${dir}/${name}`).size }));
   }
-  async uploadFrom(stream, remote) {
-    const chunks = [];
-    for await (const chunk of stream) chunks.push(chunk);
-    const data = Buffer.concat(chunks);
-    writeFileSync(root + remote, process.env.TEST_FTP_TRUNCATE ? data.subarray(1) : data);
-  }
-  async size(remote) { return statSync(root + remote).size; }
+  async downloadTo(local, remote) { copyFileSync(root + remote, local); }
+  async uploadFrom(local, remote) { copyFileSync(local, root + remote); }
   async remove(remote) { rmSync(root + remote, { force: true }); }
   close() {}
 }

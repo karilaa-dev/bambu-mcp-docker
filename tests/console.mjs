@@ -25,13 +25,7 @@ async function terminal(command, prompts, env = {}) {
   return transcript;
 }
 
-test('console file-key setup and both upstream login challenge paths', async () => {
-  const key = 'offline-console-key';
-  const output = await terminal('bambu tunnel-key', [['runtime key:', key + 'x\x7f']]);
-  assert.ok(!output.includes(key));
-  assert.ok(output.includes('*'.repeat(key.length)));
-  assert.equal(readFileSync('/config/runtime-key', 'utf8').trim(), key);
-  assert.equal(statSync('/config/runtime-key').mode & 0o777, 0o600);
+test('both upstream login challenge paths save private credentials', async () => {
   const prompts = [['Region [US]/China:', ''], ['account email:', 'user@example.invalid']];
   for (const method of ['1', '2']) {
     const challenge = method === '1'

@@ -1,0 +1,152 @@
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -11,7 +11,23 @@
+   return CONFIG_FILE;
+ }
+
++let localPrinters: PrinterConfig[] = [];
++export function assertEditablePrinter(id: string): void {
++  if (localPrinters.some(printer => printer.id === id)) {
++    throw new Error(`Printer '${id}' is managed by the container LAN settings. Change those settings and restart the container.`);
++  }
++}
++
++export function setLocalPrinters(printers: PrinterConfig[]): void {
++  localPrinters = printers;
++}
++
+ export function loadConfig(): AppConfig {
++  const saved = loadSavedConfig().printers.filter(p => !localPrinters.some(local => local.id === p.id));
++  return { printers: [...saved, ...localPrinters] };
++}
++
++function loadSavedConfig(): AppConfig {
+   try {
+     const data = fs.readFileSync(CONFIG_FILE, "utf-8");
+     return JSON.parse(data);
+@@ -26,7 +42,7 @@
+ }
+
+ export function addPrinterToConfig(printer: PrinterConfig): void {
+-  const config = loadConfig();
++  const config = loadSavedConfig();
+   const existing = config.printers.findIndex((p) => p.id === printer.id);
+   if (existing >= 0) {
+     config.printers[existing] = printer;
+@@ -37,7 +53,7 @@
+ }
+
+ export function removePrinterFromConfig(id: string): boolean {
+-  const config = loadConfig();
++  const config = loadSavedConfig();
+   const idx = config.printers.findIndex((p) => p.id === id);
+   if (idx < 0) return false;
+   config.printers.splice(idx, 1);
+--- a/src/tools/files.ts
++++ b/src/tools/files.ts
+@@ -3,6 +3,20 @@
+ import type { FleetManager } from "../fleet-manager.js";
+ import * as ftp from "../ftp-client.js";
+ import * as path from "path";
++import { lstat, realpath } from "node:fs/promises";
++
++async function sharedPath(input: string): Promise<string> {
++  const file = path.resolve("/files", input);
++  if (!file.startsWith("/files/")) throw new Error("local_path must be under /files.");
++  const dir = await realpath(path.dirname(file));
++  if (dir !== "/files" && !dir.startsWith("/files/")) throw new Error("local_path must be under /files.");
++  const target = path.join(dir, path.basename(file));
++  const stat = await lstat(target).catch((error: NodeJS.ErrnoException) => {
++    if (error.code !== "ENOENT") throw error;
++  });
++  if (stat && !stat.isFile()) throw new Error("local_path must name a regular file under /files.");
++  return target;
++}
+
+ export function registerFileTools(
+   server: McpServer,
+@@ -88,6 +102,7 @@
+         ),
+     },
+     async ({ printer, local_path, remote_path }) => {
++      local_path = await sharedPath(local_path);
+       const ext = path.extname(local_path).toLowerCase();
+       const allowed = [".3mf", ".gcode", ".stl"];
+       if (!allowed.includes(ext)) {
+@@ -174,6 +189,7 @@
+         .describe("Local path to save the downloaded file"),
+     },
+     async ({ printer, remote_path, local_path }) => {
++      local_path = await sharedPath(local_path);
+       if (remote_path.includes("..") || local_path.includes("..")) {
+         return {
+           content: [
+--- a/src/tools/camera.ts
++++ b/src/tools/camera.ts
+@@ -1,7 +1,8 @@
+ import { z } from "zod";
+ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+ import type { FleetManager } from "../fleet-manager.js";
+-import { captureFrame } from "../camera-client.js";
++// @ts-expect-error The container supplies the camera decoder alongside dist/.
++import { captureCameraFrame } from "../../camera.mjs";
+ import { getCamera, setCamera, decodeIp } from "../camera-store.js";
+
+ export function registerCameraTools(
+@@ -30,7 +31,7 @@
+       const serial = conn.config.serialNumber;
+
+       // Resolve LAN IP: explicit arg → live status → stored override.
+-      let host = ip;
++      let host = ip || (conn.config.accessCode ? conn.config.host : undefined);
+       if (!host) {
+         try {
+           const st = await conn.mqtt.requestStatus();
+@@ -64,7 +65,10 @@
+       }
+
+       try {
+-        const jpg = await captureFrame(host, code, { timeoutMs: 9000 });
++        const jpg = await captureCameraFrame(host, code, {
++          model: conn.config.model,
++          reportedUrl: conn.mqtt.getCachedStatus()?.ipcam?.rtsp_url,
++        });
+         return {
+           content: [
+             {
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -64,6 +64,7 @@
+   wifi_signal?: string;
+
+   ipcam?: {
++    rtsp_url?: string;
+     ipcam_record?: string;
+     timelapse?: string;
+     resolution?: string;
+--- a/src/tools/management.ts
++++ b/src/tools/management.ts
+@@ -3,6 +3,7 @@
+ import type { FleetManager } from "../fleet-manager.js";
+ import {
+   addPrinterToConfig,
++  assertEditablePrinter,
+   removePrinterFromConfig,
+   loadConfig,
+   getConfigPath,
+@@ -44,6 +45,7 @@
+         ),
+     },
+     async ({ id, name, host, access_code, serial_number, model }) => {
++      assertEditablePrinter(id);
+       const config: PrinterConfig = {
+         id,
+         name,
+@@ -86,6 +88,7 @@
+       id: z.string().describe("ID of the printer to remove"),
+     },
+     async ({ id }) => {
++      assertEditablePrinter(id);
+       fleet.disconnectPrinter(id);
+       const removed = removePrinterFromConfig(id);
+       if (removed) {
