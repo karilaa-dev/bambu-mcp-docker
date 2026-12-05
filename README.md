@@ -7,6 +7,7 @@ Connect ChatGPT to your Bambu Lab printers from Unraid using the official [OpenA
 * **Always enabled (read-only):** List your printers (`list_printers`), check temperatures/progress/AMS status (`get_status`), and read firmware versions (`get_version`).
 * **With LAN configured (optional):** Browse files on the printer's SD card (`list_files`), grab a chamber camera snapshot (`get_camera_frame` — supports both RTSPS models like X1/X2D/H2D/P2S and port 6000 models like A1/P1S), and fall back to local MQTT if Bambu Cloud is unreachable.
 * **With printing enabled (opt-in):** Start a sliced `.3mf` or `.gcode` file already on the printer (`start_print`).
+* **With SD upload enabled (opt-in, needs LAN):** Copy a sliced `.gcode` or `.gcode.3mf` from ChatGPT to the printer's storage in verified chunks (`begin_sd_upload` → `append_sd_upload` → `commit_sd_upload`). Never overwrites a file and never starts a print. See [docs/operations.md](docs/operations.md#upload-a-sliced-file-to-printer-storage-enable_sd_upload).
 
 > **Access note:** Everyone with access to your ChatGPT plugin shares the configured Bambu account and local printer credentials. Protect your Unraid appdata folder and its backups.
 
@@ -38,6 +39,7 @@ Open **Docker → Add Container → Template**, pick **bambu-mcp**, and fill in 
 | **OpenAI tunnel ID** | `CONTROL_PLANE_TUNNEL_ID` | Yes | Full `tunnel_…` ID from Step 1. |
 | **OpenAI runtime API key** | `CONTROL_PLANE_API_KEY` | Optional | Paste your **Tunnels Read + Use** key here, or leave blank and run `bambu tunnel-key` in Console to keep it out of Unraid's template XML. |
 | **Enable start_print** | `ENABLE_START_PRINT` | Yes | Leave `false` for read-only access, or set `true` to allow starting files already on the SD card. |
+| **Enable SD upload** | `ENABLE_SD_UPLOAD` | Optional | Default `false`. Set `true` to allow uploading sliced files to the printer over LAN FTPS. Requires **Printer LAN IP** and **Printer Access code**. |
 | **Printer serial** | `BAMBU_PRINTER_SERIAL` | Optional | Serial from your printer's label. Needed for LAN setup via template, or if Bambu Cloud printer discovery returns HTTP 403. |
 | **Printer model** | `BAMBU_PRINTER_MODEL` | Optional | e.g. `P1S`, `A1`, `H2D`. Required if **Enable start_print** is `true` with a serial or LAN mode. |
 | **Printer LAN IP** | `BAMBU_LAN_IP` | Optional | Printer's local IPv4 address (e.g. `192.168.1.50`). Enables local MQTT, SD card browsing, and supported camera snapshots. |
@@ -120,6 +122,7 @@ When both Bambu Cloud (`bambu login`) and LAN settings (**Printer LAN IP** + **P
 ### Common quick fixes
 
 * **Login works, but printer discovery returns HTTP 403:** Open **Docker → bambu-mcp → Edit**, enter your printer's serial in **Printer serial** (`BAMBU_PRINTER_SERIAL`) (plus **Printer model** if `start_print` is enabled), and click **Apply**.
+* **Enabling SD upload later:** Set **Enable SD upload** to `true`, click **Apply**, and refresh the plugin's tools in ChatGPT. Older templates don't have this field. Use **Add another Path, Port, Variable…** with key `ENABLE_SD_UPLOAD` and value `true`, or download the template again.
 * **Enabling `start_print` later:** Set **Enable start_print** to `true` in the template, click **Apply**, and refresh the plugin's tools in ChatGPT. Make sure your ChatGPT workspace plan permits write actions.
 
 ---

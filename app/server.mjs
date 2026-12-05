@@ -7,6 +7,7 @@ import { syncCloudPrinters } from './dist/tools/cloud.js';
 import { localPrinters } from './local-printers.mjs';
 import { listFiles } from './dist/ftp-client.js';
 import { captureCameraFrame } from './camera.mjs';
+import { createUploadManager, MAX_CHUNK_BASE64, MAX_FILE_BYTES } from './sd-upload.mjs';
 
 const server = new McpServer({ name: 'bambu-cloud', version: '2.0.0' });
 const local = new Map(localPrinters());
@@ -41,7 +42,9 @@ class PrinterFleet extends FleetManager {
 const fleet = new PrinterFleet();
 const readOnly = { readOnlyHint: true };
 const printer = z.string().regex(/^(printer|cloud|lan)-[A-Za-z0-9-]+$/).describe('One printer ID from list_printers');
-const directory = z.string().regex(/^\/[^\r\n\0]*$/).refine(p => !p.split('/').includes('..'));
+// Keep exposed patterns portable: some JSON Schema validators reject \0 as a backreference.
+const noControl = value => !/[\x00-\x1f]/.test(value);
+const directory = z.string().regex(/^\/[^\r\n]*$/).refine(p => noControl(p) && !p.split('/').includes('..'));
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
 let discoveryIssue = 'Connecting to Bambu Cloud. Try again shortly.';
@@ -109,7 +112,7 @@ if (process.env.ENABLE_START_PRINT === 'true') {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     inputSchema: {
       printer, path: directory,
-      file: z.string().regex(/^[^/\\\r\n\0]+\.(3mf|gcode)$/i),
+      file: z.string().regex(/^[^/\\\r\n]+\.(3mf|gcode)$/i).refine(noControl),
       plate: z.number().int().positive().optional(),
       ams_mapping: z.array(z.number().int().min(-1)).min(1).optional(),
       use_ams: z.boolean().optional(),
@@ -127,6 +130,50 @@ if (process.env.ENABLE_START_PRINT === 'true') {
       || (reply?.reason && String(reply.reason).toLowerCase() !== 'success');
     return { ...text(reply), isError: Boolean(failed) };
   });
+}
+
+if (process.env.ENABLE_SD_UPLOAD === 'true' && local.size) {
+  const uploads = createUploadManager({
+    storageHint({ serial }) {
+      const sdcard = fleet.preferred(serial)?.mqtt.getCachedStatus?.()?.sdcard;
+      return sdcard === false ? 'The printer reports no SD card or storage inserted.' : '';
+    },
+  });
+  const staging = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+  const uploadId = z.string().uuid().describe('upload_id from begin_sd_upload');
+  const reply = fn => async args => text(await fn(args));
+  server.registerTool('begin_sd_upload', {
+    description: 'Step 1 of uploading a sliced .gcode or .gcode.3mf to one LAN-configured printer\'s storage. '
+      + 'Declare the exact byte size and SHA-256 of the whole file. Checks the printer login, folder and that the name is free. Never overwrites and never prints.',
+    annotations: staging,
+    inputSchema: {
+      printer,
+      file_name: z.string().min(1).max(96).describe('Destination file name ending in .gcode or .3mf, no slashes'),
+      size_bytes: z.number().int().min(1).max(MAX_FILE_BYTES),
+      sha256: z.string().regex(/^[0-9a-fA-F]{64}$/).describe('Hex SHA-256 of the whole file'),
+      directory: z.string().max(200).optional().describe('Existing printer folder, default "/" (storage root, where start_print looks by default)'),
+    },
+  }, reply(({ printer: id, ...args }) => uploads.begin({ ...args, printer: id, target: lanTarget(id) })));
+  server.registerTool('append_sd_upload', {
+    description: `Step 2: send the next chunk of a staged upload as standard base64 (at most ${MAX_CHUNK_BASE64} characters). offset is the number of bytes already received; resend the same chunk after an error.`,
+    annotations: staging,
+    inputSchema: {
+      upload_id: uploadId,
+      offset: z.number().int().min(0),
+      data_base64: z.string().min(4).max(MAX_CHUNK_BASE64 + 4096),
+      chunk_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/).optional().describe('Optional hex SHA-256 of this decoded chunk'),
+    },
+  }, reply(args => uploads.append(args)));
+  server.registerTool('commit_sd_upload', {
+    description: 'Step 3: verify size, SHA-256 and sliced-file structure, then write the file to the printer over LAN FTPS. Does not start a print; use start_print separately.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: { upload_id: uploadId },
+  }, reply(args => uploads.commit(args)));
+  server.registerTool('cancel_sd_upload', {
+    description: 'Discard a staged upload that has not been committed. Nothing on the printer is changed.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { upload_id: uploadId },
+  }, reply(args => uploads.cancel(args)));
 }
 
 await server.connect(new StdioServerTransport());
