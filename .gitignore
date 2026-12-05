@@ -9,3 +9,5 @@ runtime-key
 cloud.json
 cameras.json
 printers.json
+oauth.json
+oauth-tokens.sqlite*

@@ -1,8 +1,10 @@
 import express from 'express';
+import { installOAuth } from './oauth.mjs';
+import { createPrinterOnboarding, refreshLanPrinters } from './onboarding.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { FleetManager } from './dist/fleet-manager.js';
-import { loadConfig, setLocalPrinters } from './dist/config.js';
+import { loadConfig } from './dist/config.js';
 import { decodeIp, getCamera } from './dist/camera-store.js';
 import { registerAmsTools } from './dist/tools/ams.js';
 import { registerCameraTools } from './dist/tools/camera.js';
@@ -14,13 +16,9 @@ import { registerManagementTools } from './dist/tools/management.js';
 import { registerPrintControlTools } from './dist/tools/print-control.js';
 import { registerSigningTools } from './dist/tools/signing.js';
 import { registerStatusTools } from './dist/tools/status.js';
-import { localPrinters } from './local-printers.mjs';
 import { logToolCalls } from './call-log.mjs';
 
-setLocalPrinters(localPrinters().map(([serial, entry]) => ({
-  id: `lan-${serial}`, name: `${serial} (LAN)`, serialNumber: serial, mode: 'lan',
-  host: entry.ip, accessCode: entry.accessCode, model: entry.model,
-})));
+refreshLanPrinters();
 
 function distinctPrinters(printers) {
   const routes = new Map();
@@ -59,8 +57,18 @@ files.getPrinter = id => {
   return config && fileConnection(config);
 };
 
+const readOnlyTools = new Set(['list_printers', 'get_status', 'get_version', 'list_files', 'get_camera_frame', 'cloud_status']);
+// File transfers can overwrite a destination. Print starts and arbitrary G-code can irreversibly alter a job.
+const destructiveTools = new Set([
+  'add_printer', 'remove_printer', 'sync_cloud_printers', 'cloud_logout', 'set_camera_access',
+  'upload_file', 'download_file', 'delete_file', 'start_print', 'start_prints', 'stop_print', 'skip_objects', 'send_gcode',
+]);
+// These tools accept a caller-selected network destination.
+const openWorldTools = new Set(['add_printer', 'get_camera_frame']);
+
 const app = express();
 app.get('/health', (_req, res) => res.json({ ready: true }));
+const oauthEnabled = installOAuth(app, createPrinterOnboarding(fleet));
 app.use('/mcp', (req, res, next) => {
   if (req.headers.origin !== undefined && req.headers.origin !== process.env.MCP_ALLOWED_ORIGIN) {
     return res.sendStatus(403);
@@ -69,16 +77,29 @@ app.use('/mcp', (req, res, next) => {
 });
 app.post('/mcp', express.json(), async (req, res) => {
   const server = new McpServer({ name: 'bambu-farm', version: '1.0.0' });
-  registerManagementTools(server, fleet);
-  registerStatusTools(server, fleet);
-  registerPrintControlTools(server, fleet);
-  registerHardwareTools(server, fleet);
-  registerFileTools(server, files);
-  registerCameraTools(server, fleet);
-  registerAmsTools(server, fleet);
-  registerGcodeTools(server, fleet);
-  registerSigningTools(server);
-  registerCloudTools(server, fleet);
+  const tools = {
+    tool(name, description, inputSchema, handler) {
+      return server.registerTool(name, {
+        description, inputSchema,
+        annotations: {
+          readOnlyHint: readOnlyTools.has(name),
+          destructiveHint: destructiveTools.has(name),
+          openWorldHint: openWorldTools.has(name),
+        },
+        _meta: oauthEnabled ? { securitySchemes: [{ type: 'oauth2', scopes: ['bambu.mcp'] }] } : undefined,
+      }, handler);
+    },
+  };
+  registerManagementTools(tools, fleet);
+  registerStatusTools(tools, fleet);
+  registerPrintControlTools(tools, fleet);
+  registerHardwareTools(tools, fleet);
+  registerFileTools(tools, files);
+  registerCameraTools(tools, fleet);
+  registerAmsTools(tools, fleet);
+  registerGcodeTools(tools, fleet);
+  registerSigningTools(tools);
+  registerCloudTools(tools, fleet);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   logToolCalls(transport);

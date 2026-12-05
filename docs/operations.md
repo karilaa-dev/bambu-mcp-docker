@@ -4,22 +4,26 @@
 
 The server listens on container port 8000 and accepts MCP requests at `/mcp`. Compose publishes the port on host loopback by default. If a client sends an `Origin` header, set `MCP_ALLOWED_ORIGIN` to the exact trusted origin.
 
-Persist `/config` across upgrades. It holds Bambu cloud tokens, printer addresses and LAN access codes. The default container user is `99:100`. Grant it read access to files for `upload_file` and write access to the directory for `download_file`. Both tools resolve their local paths inside `/files`.
+Persist `/config` across upgrades. It holds Bambu cloud tokens, printer addresses, LAN access codes, the OAuth configuration and the app’s OAuth token database. The default container user is `99:100`. Grant it read access to files for `upload_file` and write access to the directory for `download_file`. Both tools resolve their local paths inside `/files`.
 
-For existing installations, reuse your appdata mount, recreate the container with the HTTP port published, and point the client at `/mcp`. Refresh the client’s tool list.
+The default OAuth configuration path is `/config/oauth.json`; override it with `BAMBU_OAUTH_CONFIG`. Keep this credential file private and readable by the container user. Missing or invalid credentials prevent normal startup. For isolated local use, `BAMBU_ALLOW_UNAUTHENTICATED=true` explicitly enables the old unauthenticated mode when the default configuration is absent.
+
+The app persists hashed access and refresh tokens in `/config/oauth-tokens.sqlite`. Access tokens last one hour. Each refresh replaces the token pair and renews the 30-day refresh window. To invalidate all grants, rotate the OAuth client secret and restart. To reset printer setup too, stop the container, clear its saved Bambu credentials in `/config/bambu` and remove any legacy printer credentials from the container environment.
+
+The public HTTPS proxy must forward the discovery, authorization, sign-in and token endpoints along with `/mcp`. If replacing a separate OAuth gateway, switch the proxy upstream to the app and reconnect the client. Metadata advertises the configured public origin regardless of the internal Docker address. Use the exact callback from the client setup. [ChatGPT OAuth guidance](https://developers.openai.com/plugins/build/auth)
 
 ## Printer setup
 
-- **LAN via environment** — Set `BAMBU_PRINTER_SERIAL`, `BAMBU_PRINTER_MODEL`, `BAMBU_LAN_IP` and the printer’s eight-character `BAMBU_LAN_ACCESS_CODE`. For several LAN printers, use `add_printer` or run `bambu lan SERIAL IPV4 MODEL` for each printer and restart.
-- **Cloud** — Run `bambu login` in the container console and restart. If the login prompt asks for a numeric account ID, open the Bambu Studio configuration folder and look for the numbered directory under `user/`. If discovery gets HTTP 403, configure `BAMBU_PRINTER_SERIAL` and `BAMBU_PRINTER_MODEL`.
-- **Cloud discovery with one LAN printer** — Set `BAMBU_LAN_SERIAL` and optionally `BAMBU_LAN_MODEL` in place of `BAMBU_PRINTER_SERIAL` and `BAMBU_PRINTER_MODEL` to let the cloud account discover its full fleet.
+- **OAuth onboarding** — Set `BAMBU_PRINTER_SERIAL` to the intended printer and `BAMBU_PRINTER_MODEL` to its model. To offer the LAN option, set `BAMBU_ONBOARDING_LAN_IP` to the printer’s IPv4 address. An installation with these settings can start with an empty printer configuration.
+- **Cloud ownership** — The app checks the account’s bound devices. If Bambu blocks discovery, the app uses the signed-in account to request the configured printer’s firmware version over cloud MQTT. The printer must be online to answer. LAN verification is also available when a LAN address is configured.
+- **Existing console and LAN settings** — `bambu login`, `bambu lan SERIAL IPV4 MODEL` and the existing `BAMBU_LAN_IP` / `BAMBU_LAN_ACCESS_CODE` settings still support manual configuration. For fresh OAuth setup, supply only the printer identity and optional onboarding address.
 - **File transfers** — The printer must allow LAN FTPS on TCP 990 and its passive data port. Transfers verify the printer serial against the bundled Bambu CA.
 - **Camera** — Enable LAN Mode Liveview on the printer. Supported models use port 6000 or RTSPS on port 322.
 - **Signing** — To use `sign_message`, supply your own PEM credentials through `BAMBU_APP_PRIVATE_KEY` and `BAMBU_APP_CERTIFICATE`.
 
 ## Diagnostics and testing
 
-`GET /health` checks the HTTP service. `docker exec bambu-mcp bambu check` validates the printer configuration. Call `list_printers` and `get_status` to verify connectivity. An HTTP 405 from opening `/mcp` in a browser is expected. Use a Streamable HTTP MCP client to call tools.
+`GET /health` checks the HTTP service. `docker exec bambu-mcp bambu check` validates the printer configuration. Call `list_printers` and `get_status` to verify connectivity. An anonymous request to protected `/mcp` returns 401 with a Bearer challenge. Use a Streamable HTTP MCP client to call tools.
 
 ```sh
 docker compose config --quiet
