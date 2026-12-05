@@ -11,8 +11,8 @@ if (process.env.TEST_LAN_READS) {
   mock.module('/opt/bambu/dist/ftp-client.js', { namedExports: {
     listFiles(host, code, path) {
       checkLanTarget(host, code);
-      assert.equal(path, '/cache/');
-      return ['job.gcode'];
+      assert.ok(['/', '/cache/'].includes(path), path);
+      return path === '/' ? ['root.gcode'] : ['job.gcode'];
     },
   } });
   mock.module('/opt/bambu/dist/camera-client.js', { namedExports: {
