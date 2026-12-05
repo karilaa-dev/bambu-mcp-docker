@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { connectClient, withListeningServer } from './http-client.mjs';
 
@@ -10,7 +10,6 @@ const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const resource = origin + '/mcp';
 const clientId = 'chatgpt-test';
 const secret = randomBytes(32).toString('hex');
-const password = randomBytes(32).toString('hex');
 const basic = 'Basic ' + Buffer.from(clientId + ':' + secret).toString('base64');
 const config = '/config/test-oauth.json';
 
@@ -36,7 +35,18 @@ async function authorize(overrides = {}) {
   return { page, verifier, state };
 }
 
-async function approve({ username = 'fixture', submittedPassword = password, sendCookie = true } = {}) {
+function printerEnv() {
+  writeFileSync(config, JSON.stringify({
+    server_url: resource, oauth_client_id: clientId, oauth_client_secret: secret, redirect_uris: [redirect],
+  }), { mode: 0o600 });
+  return {
+    BAMBU_OAUTH_CONFIG: config, BAMBU_MCP_CONFIG_DIR: mkdtempSync('/tmp/bambu-onboard-'),
+    BAMBU_PRINTER_SERIAL: 'FIXTURE', BAMBU_ONBOARDING_LAN_IP: '192.0.2.1', BAMBU_PRINTER_MODEL: 'P1S',
+    NODE_OPTIONS: '--import=/tests/ftp-fixture.mjs --import=/tests/onboarding-fixture.mjs', TEST_FTP_ROOT: '/files',
+  };
+}
+
+async function start() {
   const { page, verifier, state } = await authorize();
   assert.equal(page.status, 200);
   const cookie = page.headers.getSetCookie().find(c => c.includes('__Host-bambu-login='));
@@ -44,17 +54,25 @@ async function approve({ username = 'fixture', submittedPassword = password, sen
   assert.match(cookie, /HttpOnly/i);
   assert.match(cookie, /Secure/i);
   const html = await page.text();
-  const requestId = html.match(/name="request_id"\s+value="([^"]+)"/)?.[1];
-  assert.ok(requestId);
-  const login = await post('/login', { username, password: submittedPassword, request_id: requestId }, {
-    Origin: origin, ...(sendCookie && { Cookie: cookie.split(';')[0] }),
+  const id = html.match(/name="request_id"\s+value="([^"]+)"/)?.[1];
+  assert.ok(id);
+  assert.match(html, /name="email"/);
+  assert.match(html, /name="access_code"/);
+  assert.doesNotMatch(html, /name="(?:username|password)"/);
+  const submit = (action, fields, headers = {}) => post('/login', { request_id: id, action, ...fields }, {
+    Cookie: cookie.split(';')[0], Origin: origin, ...headers,
   });
-  return { login, verifier, state };
+  return { submit, verifier, state };
 }
 
-async function codeGrant() {
-  const { login, verifier, state } = await approve();
-  assert.ok([302, 303].includes(login.status), 'valid login redirects to the OAuth client');
+async function codeGrant(session) {
+  if (!session) {
+    session = await start();
+    assert.equal((await session.submit('lan', { access_code: 'test1234' })).status, 200);
+  }
+  const { verifier, state } = session;
+  const login = await session.submit('authorize');
+  assert.equal(login.status, 303);
   const callback = new URL(login.headers.get('location'));
   assert.equal(callback.origin + callback.pathname, redirect);
   assert.equal(callback.searchParams.get('state'), state);
@@ -74,7 +92,9 @@ function rejected(response) {
 
 test('missing or invalid OAuth configuration fails closed', async () => {
   writeFileSync('/config/broken.json', '{}', { mode: 0o600 });
+  const configured = printerEnv();
   for (const env of [{}, { BAMBU_OAUTH_CONFIG: '/config/broken.json' },
+    { ...configured, BAMBU_PRINTER_SERIAL: '' }, { ...configured, BAMBU_ONBOARDING_LAN_IP: 'invalid' },
     { BAMBU_OAUTH_CONFIG: '/config/absent.json', BAMBU_ALLOW_UNAUTHENTICATED: 'true' }]) {
     await assert.rejects(withListeningServer(env, async () => {
       const response = await request('/mcp', { method: 'POST' });
@@ -84,13 +104,9 @@ test('missing or invalid OAuth configuration fails closed', async () => {
 });
 
 test('predefined client authenticates to MCP using discovery, PKCE and rotating refresh tokens', async () => {
-  writeFileSync(config, JSON.stringify({
-    server_url: resource, oauth_client_id: clientId, oauth_client_secret: secret,
-    login_username: 'fixture', login_password: password, redirect_uris: [redirect],
-  }), { mode: 0o600 });
-
-  const env = { BAMBU_OAUTH_CONFIG: config };
+  const env = printerEnv();
   let committedRefresh;
+  let previousTokens;
   await withListeningServer(env, async () => {
     const challenge = await request('/mcp', { method: 'POST' });
     assert.equal(challenge.status, 401);
@@ -110,8 +126,16 @@ test('predefined client authenticates to MCP using discovery, PKCE and rotating 
     const invalidRedirect = await authorize({ redirect_uri: 'https://wrong.example.invalid/callback' });
     rejected(invalidRedirect.page);
     assert.equal(invalidRedirect.page.headers.get('location'), null);
-    rejected((await approve({ submittedPassword: 'incorrect' })).login);
-    rejected((await approve({ sendCookie: false })).login);
+    const session = await start();
+    const lan = { access_code: 'test1234' };
+    rejected(await session.submit('authorize'));
+    rejected(await session.submit('lan', lan, { Cookie: '' }));
+    rejected(await session.submit('lan', lan, { Origin: 'https://other.example.invalid' }));
+    const denied = await session.submit('lan', { access_code: 'badcode1' });
+    rejected(denied);
+    assert.doesNotMatch(await denied.text(), /badcode1/);
+    rejected(await session.submit('authorize'));
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json'), false);
 
     const invalidGrants = [
       { client_secret: 'incorrect' },
@@ -125,7 +149,10 @@ test('predefined client authenticates to MCP using discovery, PKCE and rotating 
 
     const basicExchange = await post('/token', await codeGrant(), { Authorization: basic });
     assert.equal(basicExchange.status, 200);
-    const grant = await codeGrant();
+    const accepted = await start();
+    assert.equal((await accepted.submit('lan', lan)).status, 200);
+    const grant = await codeGrant(accepted);
+    rejected(await accepted.submit('authorize'));
     const issued = await token(grant);
     assert.equal(issued.status, 200);
     const tokens = await issued.json();
@@ -140,6 +167,8 @@ test('predefined client authenticates to MCP using discovery, PKCE and rotating 
     assert.ok(next.refresh_token && next.refresh_token !== tokens.refresh_token);
     const client = await connectClient(next.access_token);
     try {
+      const result = await client.callTool({ name: 'get_version', arguments: { printer: 'lan-FIXTURE' } });
+      assert.equal(JSON.parse(result.content[0].text).host, env.BAMBU_ONBOARDING_LAN_IP);
       const { tools } = await client.listTools();
       assert.equal(tools.length, 31);
       for (const tool of tools) assert.deepEqual(tool._meta.securitySchemes, [{ type: 'oauth2', scopes: ['bambu.mcp'] }]);
@@ -154,6 +183,120 @@ test('predefined client authenticates to MCP using discovery, PKCE and rotating 
   await withListeningServer(env, async () => {
     const persisted = await post('/token', committedRefresh.current, { Authorization: basic });
     assert.equal(persisted.status, 200, 'refresh token survives server restart');
+    previousTokens = await persisted.json();
     rejected(await token(committedRefresh.old));
+    // An enrolled printer never authorizes a new browser by itself.
+    rejected(await (await start()).submit('authorize'));
+    assert.equal(statSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json').mode & 0o777, 0o600);
+  });
+  const newSecret = randomBytes(32).toString('hex');
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config)), oauth_client_secret: newSecret }));
+  await withListeningServer(env, async () => {
+    const refresh = { grant_type: 'refresh_token', refresh_token: previousTokens.refresh_token, resource };
+    rejected(await token(refresh));
+    rejected(await token({ ...refresh, client_secret: newSecret }));
+    assert.equal((await request('/mcp', { headers: { Authorization: 'Bearer ' + previousTokens.access_token } })).status, 401);
+  });
+});
+
+test('a Bambu account must own the configured printer to authorize cloud access', async () => {
+  const env = printerEnv();
+  const file = env.BAMBU_MCP_CONFIG_DIR + '/cloud.json';
+  await withListeningServer(env, async () => {
+    const unbound = await start();
+    const send = (session, email) => session.submit('cloud_send', { email, region: 'China' });
+    assert.equal((await send(unbound, 'other@example.invalid')).status, 200);
+    const owner = await start();
+    const form = await send(owner, 'owner@example.invalid');
+    assert.equal(form.status, 200);
+    assert.match(await form.text(), /name="code"/);
+    // A posted email cannot replace the one bound to this browser's challenge.
+    const mismatch = await unbound.submit('cloud_verify', { email: 'owner@example.invalid', code: '234567' });
+    rejected(mismatch);
+    assert.match(await mismatch.text(), /could not confirm this printer belongs to your account/i);
+    rejected(await unbound.submit('authorize'));
+    assert.equal(existsSync(file), false);
+
+    const blocked = await start();
+    assert.equal((await send(blocked, 'blocked@example.invalid')).status, 200);
+    const unavailable = await blocked.submit('cloud_verify', { code: '234567' });
+    rejected(unavailable);
+    assert.match(await unavailable.text(), /name="access_code"/);
+    rejected(await blocked.submit('authorize'));
+    assert.equal(existsSync(file), false);
+
+    const invalid = await owner.submit('cloud_verify', { code: '000000' });
+    rejected(invalid);
+    assert.doesNotMatch(await invalid.text(), /000000/);
+    rejected(await owner.submit('authorize'));
+    assert.equal(existsSync(file), false);
+    assert.equal((await owner.submit('cloud_verify', { code: '234567' })).status, 200);
+    assert.equal(existsSync(file), false, 'verified cloud credentials require consent before saving');
+    const issued = await token(await codeGrant(owner));
+    assert.equal(issued.status, 200);
+    const client = await connectClient((await issued.json()).access_token);
+    try {
+      const list = await client.callTool({ name: 'list_printers', arguments: {} });
+      assert.match(list.content[0].text, /cloud-FIXTURE/);
+      assert.doesNotMatch(list.content[0].text, /cloud-OTHER|lan-FIXTURE/);
+      const result = await client.callTool({ name: 'get_version', arguments: { printer: 'cloud-FIXTURE' } });
+      assert.equal(JSON.parse(result.content[0].text).host, 'cn.mqtt.bambulab.com');
+    } finally {
+      await client.close();
+    }
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(readFileSync(file)).accessToken, 'fixture-owner');
+  });
+});
+
+test('cloud and LAN setup in a single connection immediately enables cloud control and local files', async () => {
+  const env = printerEnv();
+  writeFileSync('/files/ready.gcode', '');
+  await withListeningServer(env, async () => {
+    const session = await start();
+    assert.equal((await session.submit('cloud_send', { email: 'two-factor@example.invalid', region: 'China' })).status, 200);
+    const tfa = await session.submit('cloud_verify', { code: '234567' });
+    assert.equal(tfa.status, 200);
+    assert.match(await tfa.text(), /authenticator/i);
+    rejected(await session.submit('authorize'));
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cloud.json'), false);
+    assert.equal((await session.submit('cloud_verify', { code: '123456' })).status, 200);
+    assert.equal((await session.submit('lan', { access_code: 'test1234' })).status, 200);
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json'), false, 'verified LAN credentials require consent before saving');
+    const issued = await token(await codeGrant(session));
+    assert.equal(issued.status, 200);
+    const client = await connectClient((await issued.json()).access_token);
+    try {
+      const files = await client.callTool({ name: 'list_files', arguments: { printer: 'cloud-FIXTURE' } });
+      assert.match(files.content[0].text, /ready\.gcode/);
+      const denied = await (await start()).submit('lan', { access_code: 'badcode1' });
+      rejected(denied);
+      const result = await client.callTool({ name: 'get_version', arguments: { printer: 'lan-FIXTURE' } });
+      assert.equal(JSON.parse(result.content[0].text).host, env.BAMBU_ONBOARDING_LAN_IP);
+      assert.equal(JSON.parse(readFileSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json')).FIXTURE.accessCode, 'test1234');
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+test('cloud setup verifies printer replies when discovery is blocked and reports MQTT outages', async () => {
+  const env = printerEnv();
+  await withListeningServer(env, async () => {
+    async function verify(email) {
+      const session = await start();
+      assert.equal((await session.submit('cloud_send', { email, region: 'China' })).status, 200);
+      assert.equal((await session.submit('cloud_verify', { code: '234567' })).status, 200);
+      return session;
+    }
+    const fallback = await verify('report@example.invalid');
+    assert.equal((await token(await codeGrant(fallback))).status, 200);
+    const offline = await verify('offline@example.invalid');
+    assert.equal(JSON.parse(readFileSync(env.BAMBU_MCP_CONFIG_DIR + '/cloud.json')).accessToken, 'fixture-report');
+    rejected(await offline.submit('authorize_offline'));
+    const warning = await offline.submit('authorize');
+    assert.equal(warning.status, 503);
+    assert.match(await warning.text(), /Retry cloud connection/);
+    assert.equal((await offline.submit('authorize_offline')).status, 303);
   });
 });

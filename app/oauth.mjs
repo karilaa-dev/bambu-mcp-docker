@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, openSync, readFileSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -7,6 +8,7 @@ import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/tok
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { InvalidGrantError, InvalidScopeError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { PrinterOwnershipError } from './onboarding.mjs';
 
 const primaryScope = 'bambu.mcp';
 const supportedScopes = [primaryScope, 'offline_access'];
@@ -27,9 +29,12 @@ function readConfig() {
   }
   let config;
   try { config = JSON.parse(raw); } catch { throw new Error('Invalid JSON in the Bambu OAuth credentials file.'); }
-  for (const field of ['server_url', 'oauth_client_id', 'oauth_client_secret', 'login_username', 'login_password']) {
+  for (const field of ['server_url', 'oauth_client_id', 'oauth_client_secret']) {
     if (typeof config?.[field] !== 'string' || !config[field]) throw new Error(`Missing OAuth setting: ${field}`);
   }
+  const serial = process.env.BAMBU_PRINTER_SERIAL;
+  if (!serial || !/^[A-Za-z0-9]+$/.test(serial)) throw new Error('Set BAMBU_PRINTER_SERIAL to the serial number of the printer to authorize.');
+  if (process.env.BAMBU_ONBOARDING_LAN_IP && !isIPv4(process.env.BAMBU_ONBOARDING_LAN_IP)) throw new Error('BAMBU_ONBOARDING_LAN_IP must be an IPv4 address.');
   const resource = URL.parse(config.server_url);
   if (resource?.protocol !== 'https:' || resource.username || resource.password || resource.search || resource.hash || resource.pathname !== '/mcp') {
     throw new Error('server_url must be the public HTTPS URL ending in /mcp.');
@@ -39,7 +44,7 @@ function readConfig() {
     const url = typeof value === 'string' && URL.parse(value);
     return url?.protocol === 'https:' && !url.username && !url.password && !url.hash;
   })) throw new Error('redirect_uris must contain exact HTTPS callback URLs.');
-  return { ...config, resource, redirects };
+  return { oauth_client_id: config.oauth_client_id, oauth_client_secret: config.oauth_client_secret, resource, redirects, serial };
 }
 
 // One row per authorization. Replacing both hashes in one UPDATE makes refresh single-use,
@@ -49,7 +54,7 @@ function tokenStore(config) {
   closeSync(openSync(file, 'a', 0o600));
   const db = new DatabaseSync(file);
   db.exec('CREATE TABLE IF NOT EXISTS tokens (access BLOB PRIMARY KEY, refresh BLOB UNIQUE NOT NULL, scopes TEXT NOT NULL, access_exp INTEGER NOT NULL, refresh_exp INTEGER NOT NULL)');
-  const key = digest(JSON.stringify([config.server_url, config.oauth_client_id, config.oauth_client_secret, config.login_username, config.login_password]));
+  const key = digest(JSON.stringify([config.resource.href, config.oauth_client_id, config.oauth_client_secret, config.serial]));
   const hash = token => createHmac('sha256', key).update(token).digest();
   const add = db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, ?)');
   const rotate = db.prepare('UPDATE tokens SET access=?, refresh=?, scopes=?, access_exp=?, refresh_exp=? WHERE refresh=? AND refresh_exp>?');
@@ -88,22 +93,43 @@ function scopesFor(requested, allowed = supportedScopes) {
   return [...new Set(requested)];
 }
 
-function loginForm(res, id, failed = false) {
-  // The only interpolated request value is a freshly generated base64url identifier.
+function loginForm(res, id, grant, status = 200, error = '') {
+  // Render only server-generated identifiers and fixed copy. Never reflect credential fields.
+  const form = (action, title, fields, submit, secondary = '') => `<form method="post" action="/login" aria-labelledby="${action}">
+<h2 id="${action}">${title}</h2><input type="hidden" name="request_id" value="${id}">
+${fields}<button type="submit" name="action" value="${action}">${submit}</button>${secondary}</form>`;
+  const forms = [];
+  if (grant.cloud || grant.lan) {
+    const connected = [grant.cloud && 'Bambu Cloud', grant.lan && 'printer LAN access'].filter(Boolean).join(' and ');
+    const offline = grant.cloudOffline ? '<button type="submit" name="action" value="authorize_offline">Continue with cloud control offline</button>' : '';
+    forms.push(form('authorize', 'Authorize ChatGPT', `<p>Verified ${connected}. ChatGPT will be able to read printer status, manage files and control prints.</p>`, grant.cloudOffline ? 'Retry cloud connection' : 'Allow ChatGPT to access my printer', offline));
+  }
+  if (!grant.cloud) {
+    if (grant.challengeType) {
+      const label = grant.challengeType === 'tfa' ? 'Code from your authenticator app' : 'Code emailed by Bambu Lab';
+      forms.push(form('cloud_verify', 'Verify your Bambu account', `<label for="code">${label}</label>
+<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>`, 'Verify code',
+      '<button type="submit" name="action" value="cloud_reset" formnovalidate>Request another code</button>'));
+    } else {
+      forms.push(form('cloud_send', 'Connect Bambu Cloud', `<label for="email">Bambu account email</label>
+<input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required>
+<label for="region">Account region</label><select id="region" name="region"><option value="US">Global</option><option value="China">Mainland China</option></select>`, 'Send verification code'));
+    }
+  }
+  if (process.env.BAMBU_ONBOARDING_LAN_IP && !grant.lan) {
+    forms.push(form('lan', 'Connect over LAN', `<label for="access_code">LAN access code from your printer</label>
+<input id="access_code" name="access_code" type="password" autocomplete="current-password" pattern="[A-Za-z0-9]{8}" maxlength="8" required>`, 'Verify LAN access'));
+  }
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
   res.set('Referrer-Policy', 'no-referrer');
-  res.status(failed ? 401 : 200).send(`<!doctype html><html lang="en"><meta charset="utf-8">
+  res.status(status).send(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect Bambu MCP</title>
-<style>body{font:1rem/1.5 system-ui;max-width:28rem;margin:8vh auto;padding:0 1rem}label,input,button{display:block}input,button{box-sizing:border-box;font:inherit;padding:.65rem;width:100%;margin:.25rem 0 1rem}</style>
-<main><h1>Connect Bambu MCP</h1><p>Sign in to allow ChatGPT to read printer information, manage files and control your printers.</p>
-${failed ? '<p role="alert">Incorrect username or password. Try again.</p>' : ''}
-<form method="post" action="/login"><input type="hidden" name="request_id" value="${id}">
-<label for="username">Username</label><input id="username" name="username" autocomplete="username" spellcheck="false" autocapitalize="none" autocorrect="off" required>
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-<button type="submit">Sign in and authorize ChatGPT</button></form></main></html>`);
+<style>body{font:1rem/1.5 system-ui;max-width:28rem;margin:5vh auto;padding:0 1rem}form{border-top:1px solid #999;margin-top:1.5rem}label,input,select,button{display:block}input,select,button{box-sizing:border-box;font:inherit;padding:.65rem;width:100%;margin:.25rem 0 1rem;min-height:3rem}</style>
+<main><h1>Connect Bambu MCP</h1><p>Verify access to your configured printer. Bambu MCP saves the connection for future printer requests.</p>
+${error ? `<p role="alert">${error}</p>` : ''}${forms.join('')}</main></html>`);
 }
 
-export function installOAuth(app) {
+export function installOAuth(app, onboard) {
   const config = readConfig();
   if (!config) return false;
   const { resource, redirects } = config;
@@ -114,9 +140,9 @@ export function installOAuth(app) {
   const codes = new Map();
   function remember(store, value, ttl) {
     const timestamp = now();
-    for (const [id, item] of store) if (item.expires <= timestamp) store.delete(id);
     const id = randomToken();
     store.set(id, { ...value, expires: timestamp + ttl });
+    setTimeout(() => store.delete(id), ttl * 1000).unref();
     return id;
   }
   function lookupCode(code) {
@@ -171,24 +197,75 @@ export function installOAuth(app) {
       return res.redirect(callback.href);
     }
     const browser = randomToken();
-    const id = remember(pending, { browser, callback, redirect: redirect_uri, scopes, challenge: code_challenge }, 600);
+    const id = remember(pending, { browser, callback, redirect: redirect_uri, scopes, challenge: code_challenge, failures: 0 }, 600);
     res.cookie(cookieName, browser, { ...cookie, maxAge: 600000 });
-    loginForm(res, id);
+    loginForm(res, id, pending.get(id));
   });
-  app.post('/login', rateLimit({ ...limit, limit: 15 }), express.urlencoded({ extended: false, limit: '8kb' }), (req, res) => {
-    const { request_id, username, password } = req.body || {};
+  const sendLimit = rateLimit({ ...limit, limit: 3, windowMs: 600000, skip: req => req.body?.action !== 'cloud_send' });
+  const proofLimit = rateLimit({ ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true, skip: req => !['cloud_verify', 'lan'].includes(req.body?.action) });
+  app.post('/login', rateLimit({ ...limit, limit: 60 }), express.urlencoded({ extended: false, limit: '8kb' }), sendLimit, proofLimit, async (req, res) => {
+    const { request_id, action } = req.body || {};
     const grant = pending.get(request_id);
     const browser = req.headers.cookie?.split(/;\s*/).find(pair => pair.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     if (!grant || grant.expires <= now() || !equal(browser, grant.browser) || (req.headers.origin && req.headers.origin !== issuer)) {
       return res.status(403).send('Sign-in request expired or invalid. Reconnect from ChatGPT.');
     }
-    const correctUser = equal(username, config.login_username);
-    const correctPassword = equal(password, config.login_password);
-    if (!correctUser || !correctPassword) return loginForm(res, request_id, true);
-    pending.delete(request_id);
-    const code = remember(codes, { redirect: grant.redirect, challenge: grant.challenge, scopes: grant.scopes }, 120);
-    grant.callback.searchParams.set('code', code);
-    res.clearCookie(cookieName, cookie).redirect(303, grant.callback.href);
+    if (grant.busy) return res.status(409).send('A verification is in progress.');
+    if (action === 'cloud_reset' && grant.challengeType && !grant.cloud) {
+      grant.challengeType = undefined;
+      delete grant.cloudLogin;
+      return loginForm(res, request_id, grant);
+    }
+    if (action === 'authorize' || action === 'authorize_offline') {
+      if (!grant.cloud && !grant.lan) return res.status(403).send('Verify access to your printer first.');
+      if (action === 'authorize_offline' && !grant.cloudOffline) return res.sendStatus(400);
+      if (action === 'authorize') {
+        grant.busy = true;
+        try {
+          if (await onboard(action, {}, grant) === 'cloud_offline') {
+            grant.cloudOffline = true;
+            return loginForm(res, request_id, grant, 503, 'Your settings were saved. Cloud MQTT could not connect. Retry or continue with cloud control offline.');
+          }
+        } catch {
+          return loginForm(res, request_id, grant, 503, 'Could not apply printer settings. Try again.');
+        } finally {
+          grant.busy = false;
+        }
+      }
+      if (grant.expires <= now()) return res.status(403).send('Sign-in request expired. Reconnect from ChatGPT.');
+      pending.delete(request_id);
+      const code = remember(codes, { redirect: grant.redirect, challenge: grant.challenge, scopes: grant.scopes }, 120);
+      grant.callback.searchParams.set('code', code);
+      return res.clearCookie(cookieName, cookie).redirect(303, grant.callback.href);
+    }
+    const allowed = (action === 'lan' && process.env.BAMBU_ONBOARDING_LAN_IP && !grant.lan)
+      || (action === 'cloud_send' && !grant.cloud && !grant.challengeType)
+      || (action === 'cloud_verify' && !grant.cloud && grant.challengeType);
+    if (!allowed) return res.status(400).send('This verification step is unavailable.');
+    grant.busy = true;
+    try {
+      const result = await onboard(action, req.body, grant);
+      if (grant.expires <= now()) return res.status(403).send('Sign-in request expired. Reconnect from ChatGPT.');
+      grant.cloudOffline = false;
+      if (action === 'cloud_send') grant.challengeType = 'email';
+      else if (result === 'tfa') grant.challengeType = 'tfa';
+      return loginForm(res, request_id, grant);
+    } catch (err) {
+      if (++grant.failures >= 5) {
+        pending.delete(request_id);
+        return res.status(429).send('Too many failed attempts. Reconnect from ChatGPT.');
+      }
+      if (err instanceof PrinterOwnershipError) {
+        grant.challengeType = undefined;
+        delete grant.cloudLogin;
+        return loginForm(res, request_id, grant, 401, 'Bambu Cloud could not confirm this printer belongs to your account. Check the account in Bambu Handy.');
+      }
+      const message = action === 'cloud_send' ? 'Could not send a code. Check your Bambu account email and region.'
+        : 'Could not verify access to this printer. Check your code and try again.';
+      return loginForm(res, request_id, grant, 401, message);
+    } finally {
+      grant.busy = false;
+    }
   });
 
   // The SDK accepts client_secret_post. Normalize RFC 6749 Basic credentials to that same check.

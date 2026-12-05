@@ -19,7 +19,7 @@ case ${1:-help} in
         config_dir
         node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { loadConfig } from "./dist/config.js"; import { localPrinters } from "./local-printers.mjs";
             const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length && !loadConfig().printers.some(p => p.mode !== "cloud")) process.exit(1)' ||
-            fail 'Missing or invalid Bambu credentials. Use add_printer, set the LAN environment variables, or run bambu login or bambu lan.'
+            fail 'Missing or invalid Bambu credentials. Connect from ChatGPT to set up your printer, or run bambu login or bambu lan.'
         echo 'Local configuration present.'
         ;;
     login) config_dir; tty_required; exec node dist/login-cli.js ;;

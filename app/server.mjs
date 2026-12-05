@@ -1,9 +1,10 @@
 import express from 'express';
 import { installOAuth } from './oauth.mjs';
+import { createPrinterOnboarding, refreshLanPrinters } from './onboarding.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { FleetManager } from './dist/fleet-manager.js';
-import { loadConfig, setLocalPrinters } from './dist/config.js';
+import { loadConfig } from './dist/config.js';
 import { decodeIp, getCamera } from './dist/camera-store.js';
 import { registerAmsTools } from './dist/tools/ams.js';
 import { registerCameraTools } from './dist/tools/camera.js';
@@ -15,13 +16,9 @@ import { registerManagementTools } from './dist/tools/management.js';
 import { registerPrintControlTools } from './dist/tools/print-control.js';
 import { registerSigningTools } from './dist/tools/signing.js';
 import { registerStatusTools } from './dist/tools/status.js';
-import { localPrinters } from './local-printers.mjs';
 import { logToolCalls } from './call-log.mjs';
 
-setLocalPrinters(localPrinters().map(([serial, entry]) => ({
-  id: `lan-${serial}`, name: `${serial} (LAN)`, serialNumber: serial, mode: 'lan',
-  host: entry.ip, accessCode: entry.accessCode, model: entry.model,
-})));
+refreshLanPrinters();
 
 function distinctPrinters(printers) {
   const routes = new Map();
@@ -71,7 +68,7 @@ const openWorldTools = new Set(['add_printer', 'get_camera_frame']);
 
 const app = express();
 app.get('/health', (_req, res) => res.json({ ready: true }));
-const oauthEnabled = installOAuth(app);
+const oauthEnabled = installOAuth(app, createPrinterOnboarding(fleet));
 app.use('/mcp', (req, res, next) => {
   if (req.headers.origin !== undefined && req.headers.origin !== process.env.MCP_ALLOWED_ORIGIN) {
     return res.sendStatus(403);
