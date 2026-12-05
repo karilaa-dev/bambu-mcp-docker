@@ -15,12 +15,17 @@ config_dir() {
 check() {
     config_dir
     case ${ENABLE_START_PRINT:-false} in true|false) ;; *) fail 'ENABLE_START_PRINT must be true or false.' ;; esac
+    case ${ENABLE_SD_UPLOAD:-false} in true|false) ;; *) fail 'ENABLE_SD_UPLOAD must be true or false.' ;; esac
     case ${BAMBU_PRINTER_SERIAL:-} in *[!a-zA-Z0-9]*) fail 'BAMBU_PRINTER_SERIAL must contain only the letters and digits from the printer serial number.' ;; esac
     if [ -n "${BAMBU_PRINTER_SERIAL:-}" ] && [ "${ENABLE_START_PRINT:-false}" = true ]; then
         case ${BAMBU_PRINTER_MODEL:-} in *[a-zA-Z0-9]*) ;; *) fail 'Set BAMBU_PRINTER_MODEL (for example P1S or H2D) when enabling start_print with a serial.' ;; esac
     fi
     lan_err=$(node --input-type=module -e 'import { validateEnvLan } from "./local-printers.mjs"; const e = validateEnvLan(); if (e) console.log(e);')
     [ -z "$lan_err" ] || fail "$lan_err"
+    if [ "${ENABLE_SD_UPLOAD:-false}" = true ]; then
+        node --input-type=module -e 'import { localPrinters } from "./local-printers.mjs"; if (!localPrinters().length) process.exit(1)' ||
+            fail 'ENABLE_SD_UPLOAD=true needs a LAN printer. Set Printer LAN IP and Printer Access code (or run bambu lan), then restart.'
+    fi
     node -e 'if (!/^tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}$/.test(process.env.CONTROL_PLANE_TUNNEL_ID || "")) process.exit(1)' ||
         fail 'Set CONTROL_PLANE_TUNNEL_ID to the complete ID from Platform, then recreate the container.'
     if [ -z "${CONTROL_PLANE_API_KEY:-}" ]; then

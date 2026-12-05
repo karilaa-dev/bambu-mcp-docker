@@ -80,9 +80,50 @@ The server registers exactly one write tool, `start_print`, only when explicitly
 {"printer":"printer-YOUR_SERIAL","file":"bracket.gcode.3mf","path":"/cache/","plate":1,"ams_mapping":[0],"use_ams":true}
 ```
 
-Use the actual directory, plate, and material mapping for your job. A sliced `.gcode` file takes the same `printer`, `path`, and `file` fields. Uploading, slicing, arbitrary G-code, bulk starts, and signing are outside the exposed catalog.
+Use the actual directory, plate, and material mapping for your job. A sliced `.gcode` file takes the same `printer`, `path`, and `file` fields. Slicing, arbitrary G-code, bulk starts, and signing are outside the exposed catalog. Uploading is a separate opt-in; see the next section.
 
 Tool annotations describe an action to the client; registration controls availability, and ChatGPT's confirmation behavior depends on workspace settings. Verify the printer, clear bed, and file before authorizing a start. After a timeout, inspect actual printer state before retrying. Account permissions, firmware authorization, and model-specific SD paths can prevent the printer from accepting a start even when status works.
+
+## Upload a sliced file to printer storage (`ENABLE_SD_UPLOAD`)
+
+This is off by default and separate from `start_print`. It needs a LAN printer (**Printer LAN IP** + **Printer Access code**, or `bambu lan`). Set **Enable SD upload** (`ENABLE_SD_UPLOAD`) to `true`, apply, and refresh the plugin's tools in ChatGPT. Four tools appear:
+
+| Tool | What it does |
+| --- | --- |
+| `begin_sd_upload` | Takes `printer`, `file_name`, `size_bytes`, `sha256` and an optional `directory` (default `/`). Logs in over FTPS, checks that the folder exists and that the name is free, and returns an `upload_id`. Nothing is written. |
+| `append_sd_upload` | Takes `upload_id`, `offset` and `data_base64`, plus an optional `chunk_sha256`. Each chunk is at most 512 KiB once decoded. Chunks must arrive in order. An exact resend of the last chunk is accepted once. |
+| `commit_sd_upload` | Checks the total size, the SHA-256 and that the file is really sliced. Then it writes the file over FTPS and confirms the printer's reported size. It returns `path`, `file` and, for a 3MF, the sliced `plates`. **It never starts a print.** |
+| `cancel_sd_upload` | Discards the staged bytes. Nothing on the printer changes. |
+
+Why chunks: ChatGPT reaches this server only through MCP tool arguments. It cannot hand the container a file path or download link. So the file arrives as base64 text, which ChatGPT has to write out in full. That suits small files. Large files take many tool calls; the server cap is 32 MiB, and each tunnel request is limited to 10 MiB and 120 s.
+
+Rules:
+
+* **Files:** `.gcode` (plain text with G0–G3 moves, no NUL bytes) or a ZIP `.3mf` that contains `Metadata/plate_N.gcode`, i.e. a slicer **Export plate sliced file** (`.gcode.3mf`). Unsliced project 3MFs are rejected. Names use ASCII letters, digits, spaces, `._()-`, at most 96 characters.
+* **Destination:** an existing folder up to three levels deep. Default `/`. `..`, backslashes and control characters are rejected. Folders are never created.
+* **Never overwrites:** an existing name is rejected at begin and again just before writing. If a transfer fails partway, the partial file is deleted. Staged data stays available for a retry until it has been idle for 15 minutes. At most two uploads can be staged at once.
+* **Transport:** implicit FTPS on TCP 990 (user `bblp`, the configured Access code). Uploads verify the printer certificate against the bundled Bambu printer CA and the printer serial, the same check local MQTT uses. Errors never include the Access code.
+* **Paths on X2D / H2 / X1:** Bambu Studio's printer profiles define no `ftp_folder` for these models, so Studio's own LAN send writes to the FTPS root. Upload to `/`, then call `start_print` with `"path": "/"`. Studio also checks the printer's storage state before it sends over LAN. A `550` error usually means a missing folder or missing storage.
+
+To print, call `start_print` as a separate, deliberate step with the returned `path` and `file`. For a 3MF, also pass one of the returned `plates` and an `ams_mapping`.
+
+### Non-printing verification after deployment
+
+1. `docker exec bambu-mcp bambu check` should print `Local configuration present.` Then `docker exec bambu-mcp bambu diagnose` should show `"ready": true`.
+2. In ChatGPT, refresh the plugin's tools. Open [ChatGPT Plugins](https://chatgpt.com/plugins) (or **Settings → Apps & Connectors**), open the plugin and use its refresh option. If the new tools still do not appear, remove and re-add the plugin. Then start a new chat and confirm the four `*_sd_upload` tools are listed.
+3. **Login check only (writes nothing):** ask ChatGPT to call `begin_sd_upload` with the values below, then `cancel_sd_upload` with the returned `upload_id`. A successful begin proves FTPS login, certificate verification, folder access and that the name is free.
+4. **Optional write check:** repeat step 3, but call `append_sd_upload` with `offset` 0 and the base64 below, then call `commit_sd_upload`. Confirm the file with `list_files` on `/`, and delete it from the printer screen afterwards. **Do not call `start_print` for this file.**
+
+Synthetic test file `mcp-upload-test.gcode`: three lines with no axis moves, 83 bytes.
+
+```json
+{"printer":"printer-YOUR_SERIAL","file_name":"mcp-upload-test.gcode","size_bytes":83,
+ "sha256":"0e54c6362120a7e55cf52efa2e8940fd794c490e853adb782d4c3263208aea48","directory":"/"}
+```
+
+```text
+OyBtY3AgdXBsb2FkIHRlc3QgLSBzeW50aGV0aWMsIGRvIG5vdCBwcmludApHOTAKRzAgRjYwMCA7IG5vIGF4aXMgd29yZHMsIG5vIG1vdGlvbgo=
+```
 
 ## Local MQTT, SD listing and chamber camera
 
@@ -99,7 +140,7 @@ This saves the IP, Access code, and optional model in `/config/bambu/cameras.jso
 
 Both `list_files` and `get_camera_frame` use the configured LAN address with any of these IDs, even if local MQTT is unavailable. Each protocol needs its own firmware support and reachable port.
 
-* **SD card (`list_files`):** Uses upstream implicit FTPS on TCP 990 plus the printer's passive data port. Try listing `/` and then `/cache/`. Firmware must allow local FTPS in cloud mode; if unavailable, a known SD path can still be supplied to `start_print`.
+* **SD card (`list_files`):** Uses upstream implicit FTPS on TCP 990 plus the printer's passive data port. Try listing `/` and then `/cache/`. Firmware must allow local FTPS in cloud mode; if unavailable, a known SD path can still be supplied to `start_print`. Images before this release published path patterns containing `\0`. Validators that use Rust-style regex syntax reject that as a backreference. This is the likely cause of the `INVALID_ARGUMENT` that ChatGPT reported for `list_files`. If the container logs show no request for that call, the validation happened before the call reached the container. Patterns are now portable, and NUL and control characters are rejected on the server.
 * **Camera (`get_camera_frame`):** Returns one JPEG snapshot with **LAN Mode Liveview** enabled on the printer. Uses TCP 6000 on A1 / A1 Mini / P1P / P1S models, and RTSPS over TCP 322 (`rtsps://bblp:<Access code>@<IP>:322/streaming/live/1`, or the printer's reported `ipcam.rtsp_url`) decoded by a minimal FFmpeg build on X1 / X2D / P2S / H2 / H3 models. If the model is unset, the server tries port 6000 first and falls back to RTSPS port 322. Both paths accept the printer's self-signed TLS certificate; use a trusted LAN and verify the configured IP.
 
 ## Diagnostics and health semantics
