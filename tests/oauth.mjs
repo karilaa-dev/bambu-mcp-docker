@@ -228,8 +228,10 @@ test('a Bambu account must own the configured printer to authorize cloud access'
     assert.equal(existsSync(file), false);
 
     const invalid = await owner.submit('cloud_verify', { code: '000000' });
-    rejected(invalid);
-    assert.doesNotMatch(await invalid.text(), /000000/);
+    assert.equal(invalid.status, 401);
+    const invalidPage = await invalid.text();
+    assert.match(invalidPage, /Bambu could not verify the code/i);
+    assert.doesNotMatch(invalidPage, /000000|name="account_id"/);
     rejected(await owner.submit('authorize'));
     assert.equal(existsSync(file), false);
     assert.equal((await owner.submit('cloud_verify', { code: '234567' })).status, 200);
@@ -248,6 +250,56 @@ test('a Bambu account must own the configured printer to authorize cloud access'
     }
     assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.equal(JSON.parse(readFileSync(file)).accessToken, 'fixture-owner');
+  });
+});
+
+test('an accepted email code survives profile and discovery failures while printer proof still requires the correct account', async () => {
+  const env = { ...printerEnv(), TEST_PROFILE_DENIED: 'true' };
+  const file = env.BAMBU_MCP_CONFIG_DIR + '/cloud.json';
+  await withListeningServer(env, async () => {
+    const session = await start();
+    rejected(await session.submit('cloud_account', { account_id: '12345' }));
+    assert.equal((await session.submit('cloud_send', { email: 'report@example.invalid', region: 'China' })).status, 200);
+    const lookup = await session.submit('cloud_verify', { code: '234567' });
+    assert.equal(lookup.status, 200);
+    const form = await lookup.text();
+    assert.match(form, /name="account_id"/);
+    assert.doesNotMatch(form, /name="code"|234567|fixture-report/);
+    assert.equal((await session.submit('cloud_account', { account_id: 'not-numeric' })).status, 400);
+    const wrong = await session.submit('cloud_account', { account_id: '54321' });
+    assert.equal(wrong.status, 401);
+    assert.match(await wrong.text(), /name="account_id"/);
+    rejected(await session.submit('authorize'));
+    assert.equal(existsSync(file), false);
+    assert.equal((await session.submit('cloud_account', { account_id: '12345' })).status, 200);
+    assert.equal(existsSync(file), false);
+    assert.equal((await token(await codeGrant(session))).status, 200);
+    const saved = JSON.parse(readFileSync(file));
+    assert.equal(saved.username, 'u_12345');
+    assert.equal(saved.accessToken, 'fixture-report');
+
+    const other = await start();
+    assert.equal((await other.submit('cloud_send', { email: 'other@example.invalid', region: 'China' })).status, 200);
+    rejected(await other.submit('cloud_verify', { code: '234567' }));
+    rejected(await other.submit('cloud_account', { account_id: '12345' }));
+    rejected(await other.submit('authorize'));
+    assert.deepEqual(JSON.parse(readFileSync(file)), saved);
+  });
+});
+
+test('Bambu code expiration and sign-in outages show different recovery messages', async () => {
+  await withListeningServer(printerEnv(), async () => {
+    const expired = await start();
+    assert.equal((await expired.submit('cloud_send', { email: 'owner@example.invalid', region: 'China' })).status, 200);
+    const retry = await expired.submit('cloud_verify', { code: '111111' });
+    rejected(retry);
+    assert.match(await retry.text(), /code (?:has )?expired/i);
+    const session = await start();
+    assert.equal((await session.submit('cloud_send', { email: 'unavailable@example.invalid', region: 'China' })).status, 200);
+    const unavailable = await session.submit('cloud_verify', { code: '234567' });
+    assert.equal(unavailable.status, 503);
+    assert.match(await unavailable.text(), /Bambu sign-in is unavailable/i);
+    rejected(await session.submit('authorize'));
   });
 });
 

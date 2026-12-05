@@ -8,7 +8,7 @@ import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/tok
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { InvalidGrantError, InvalidScopeError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { PrinterOwnershipError } from './onboarding.mjs';
+import { CloudSignInError, PrinterOwnershipError } from './onboarding.mjs';
 
 const primaryScope = 'bambu.mcp';
 const supportedScopes = [primaryScope, 'offline_access'];
@@ -105,7 +105,15 @@ ${fields}<button type="submit" name="action" value="${action}">${submit}</button
     forms.push(form('authorize', 'Authorize ChatGPT', `<p>Verified ${connected}. ChatGPT will be able to read printer status, manage files and control prints.</p>`, grant.cloudOffline ? 'Retry cloud connection' : 'Allow ChatGPT to access my printer', offline));
   }
   if (!grant.cloud) {
-    if (grant.challengeType) {
+    if (grant.cloudLogin?.candidate) {
+      const reset = '<button type="submit" name="action" value="cloud_reset" formnovalidate>Use a different Bambu account</button>';
+      if (grant.cloudLogin.candidate.username) {
+        forms.push(form('cloud_printer', 'Verify your printer', '', 'Retry printer check', reset));
+      } else {
+        forms.push(form('cloud_account', 'Complete Bambu sign-in', `<p id="account-help">Bambu accepted your code. In Bambu Studio, open the configuration folder and find the numbered folder under <code>user/</code> for this account.</p>
+<label for="account-id">Bambu account ID</label><input id="account-id" name="account_id" type="text" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" aria-describedby="account-help" required>`, 'Verify printer access', reset));
+      }
+    } else if (grant.challengeType) {
       const label = grant.challengeType === 'tfa' ? 'Code from your authenticator app' : 'Code emailed by Bambu Lab';
       forms.push(form('cloud_verify', 'Verify your Bambu account', `<label for="code">${label}</label>
 <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>`, 'Verify code',
@@ -203,7 +211,7 @@ export function installOAuth(app, onboard) {
     loginForm(res, id, pending.get(id));
   });
   const sendLimit = rateLimit({ ...limit, limit: 3, windowMs: 600000, skip: req => req.body?.action !== 'cloud_send' });
-  const proofLimit = rateLimit({ ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true, skip: req => !['cloud_verify', 'lan'].includes(req.body?.action) });
+  const proofLimit = rateLimit({ ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true, skip: req => !['cloud_verify', 'cloud_account', 'cloud_printer', 'lan'].includes(req.body?.action) });
   app.post('/login', rateLimit({ ...limit, limit: 60 }), express.urlencoded({ extended: false, limit: '8kb' }), sendLimit, proofLimit, async (req, res) => {
     const { request_id, action } = req.body || {};
     const grant = pending.get(request_id);
@@ -239,9 +247,12 @@ export function installOAuth(app, onboard) {
       grant.callback.searchParams.set('code', code);
       return res.clearCookie(cookieName, cookie).redirect(303, grant.callback.href);
     }
+    const candidate = grant.cloudLogin?.candidate;
     const allowed = (action === 'lan' && process.env.BAMBU_ONBOARDING_LAN_IP && !grant.lan)
       || (action === 'cloud_send' && !grant.cloud && !grant.challengeType)
-      || (action === 'cloud_verify' && !grant.cloud && grant.challengeType);
+      || (action === 'cloud_verify' && !grant.cloud && grant.challengeType && !candidate)
+      || (action === 'cloud_account' && candidate && !candidate.username)
+      || (action === 'cloud_printer' && candidate?.username);
     if (!allowed) return res.status(400).send('This verification step is unavailable.');
     grant.busy = true;
     try {
@@ -252,10 +263,12 @@ export function installOAuth(app, onboard) {
       else if (result === 'tfa') grant.challengeType = 'tfa';
       return loginForm(res, request_id, grant);
     } catch (err) {
+      if (err instanceof CloudSignInError && err.status === 503) return loginForm(res, request_id, grant, err.status, err.message);
       if (++grant.failures >= 5) {
         pending.delete(request_id);
         return res.status(429).send('Too many failed attempts. Reconnect from ChatGPT.');
       }
+      if (err instanceof CloudSignInError) return loginForm(res, request_id, grant, err.status, err.message);
       if (err instanceof PrinterOwnershipError) {
         grant.challengeType = undefined;
         delete grant.cloudLogin;

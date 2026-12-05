@@ -1,6 +1,12 @@
 --- a/src/bambu-cloud.ts
 +++ b/src/bambu-cloud.ts
-@@ -55,7 +55,7 @@
+@@ -50,12 +50,13 @@
+   /** Present when status === "tfa". */
+   tfaKey?: string;
+   message?: string;
++  reason?: "expired_code";
+ }
+
  export interface CloudDevice {
    dev_id: string;
    name: string;
@@ -9,7 +15,75 @@
    model?: string;
    productName?: string;
  }
-@@ -235,30 +235,22 @@
+@@ -177,35 +178,49 @@
+   code: string,
+   region?: string,
+ ): Promise<LoginResult> {
+-  const { data } = await postJson(
++  const { ok, status, data } = await postJson(
+     `${apiHost(region)}/v1/user-service/user/login`,
+     { account: email, code },
+   );
+-  return buildLoginResult(data);
+-}
+-
+-/** Step 2 (TOTP path): complete login with a 2FA authenticator code. */
++  if (status === 400 && data?.code === 1) {
++    return { status: "error", reason: "expired_code", message: "Bambu reports the email code has expired." };
++  }
++  if ((status === 400 && data?.code === 2) || status === 401) {
++    return { status: "error", message: "Bambu rejected the email code." };
++  }
++  if (!ok) throw new Error(`Bambu sign-in returned HTTP ${status}.`);
++  const result = buildLoginResult(data);
++  if (result.status === "error") throw new Error("Bambu returned an unexpected sign-in response.");
++  return result;
++}
++
++function responseCookie(res: Response, name: string): string | undefined {
++  const cookie = res.headers.getSetCookie().find(value => value.startsWith(name + "="));
++  return cookie?.split(";", 1)[0].slice(name.length + 1);
++}
++
++/** Complete the website's authenticator challenge using its CSRF cookie. */
+ export async function loginWithTfa(
+   tfaKey: string,
+   tfaCode: string,
++  region?: string,
+ ): Promise<LoginResult> {
+-  // The TFA endpoint lives on the www host and returns the token in a cookie.
+-  const res = await fetch("https://bambulab.com/api/sign-in/tfa", {
++  const origin = apiHost(region).replace("https://api.", "https://");
++  const csrf = await fetch(`${origin}/api/csrf`, { headers: baseHeaders(), redirect: "error" });
++  await csrf.body?.cancel();
++  const nonce = responseCookie(csrf, "bbl_csrf_token");
++  if (!csrf.ok || !nonce) throw new Error(`Bambu could not start authenticator verification (HTTP ${csrf.status}).`);
++  const res = await fetch(`${origin}/api/sign-in/tfa`, {
+     method: "POST",
+-    headers: baseHeaders(),
++    headers: { ...baseHeaders(), Cookie: `bbl_csrf_token=${nonce}`, "X-BBL-CSRF-TOKEN": nonce },
+     body: JSON.stringify({ tfaKey, tfaCode }),
+     redirect: "manual",
+   });
+-  const setCookie = res.headers.get("set-cookie") || "";
+-  const match = /token=([^;]+)/.exec(setCookie);
+-  if (!match) {
+-    const text = await res.text();
+-    return {
+-      status: "error",
+-      message: `TFA did not return a token (HTTP ${res.status}). ${text.slice(0, 160)}`,
+-    };
+-  }
+-  const accessToken = decodeURIComponent(match[1]);
++  await res.body?.cancel();
++  if (res.status === 400 || res.status === 401) return { status: "error", message: "Bambu rejected the authenticator code." };
++  const token = responseCookie(res, "token");
++  if (!res.ok || !token) throw new Error(`Bambu could not verify the authenticator code (HTTP ${res.status}).`);
++  const accessToken = decodeURIComponent(token);
+   const info = deriveTokenInfo(accessToken);
+   return {
+     status: "success",
+@@ -235,30 +250,22 @@
    accessToken: string,
    region?: string,
  ): Promise<string> {
@@ -34,9 +108,9 @@
 -  if (uid == null || uid === "") {
 -    throw new Error(
 -      `profile response had no uid (keys: ${Object.keys(data || {}).slice(0, 12).join(", ")})`,
-+  for (const endpoint of ["preference", "profile"]) {
++  for (const endpoint of ["design-user-service/my/preference", "user-service/my/profile", "design-user-service/my/profile"]) {
 +    const res = await fetch(
-+      `${apiHost(region)}/v1/design-user-service/my/${endpoint}`,
++      `${apiHost(region)}/v1/${endpoint}`,
 +      { headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` } },
      );
 +    if (!res.ok) {
@@ -54,7 +128,7 @@
  }
 
  /** List printers bound to the account. */
-@@ -270,10 +262,14 @@
+@@ -270,10 +277,14 @@
      method: "GET",
      headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` },
    });
@@ -177,7 +251,7 @@
      result = await loginWithCode(email, code, region);
    }
 
-@@ -85,11 +164,11 @@
+@@ -85,12 +164,12 @@
        console.log(`(Could not auto-request a code: ${e.message})`);
        console.log("Bambu may have emailed one anyway — check your inbox.");
      }
@@ -187,10 +261,12 @@
    } else if (result.status === "tfa") {
      console.log("Account has two-factor (authenticator app) enabled.");
 -    const code = await ask("Enter your 6-digit 2FA code: ");
+-    result = await loginWithTfa(result.tfaKey!, code);
 +    const code = await ask("Enter your 6-digit 2FA code: ", true);
-     result = await loginWithTfa(result.tfaKey!, code);
++    result = await loginWithTfa(result.tfaKey!, code, region);
    }
 
+   if (result.status !== "success" || !result.accessToken) {
 @@ -102,11 +181,16 @@
    if (!result.username) {
      try {
