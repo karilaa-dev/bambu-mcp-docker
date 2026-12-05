@@ -1,0 +1,53 @@
+diff --git a/src/mqtt-client.ts b/src/mqtt-client.ts
+index b76fb28..c4b8077 100644
+--- a/src/mqtt-client.ts
++++ b/src/mqtt-client.ts
+@@ -166,6 +166,16 @@ export class BambuMQTTClient {
+     return ["H2D", "H2D PRO", "H2DPRO", "H2C", "H2S"].includes(model);
+   }
+ 
++  // Only these older printers take file:///sdcard/ project URLs; newer ones (X2D, H2, P2S, ...)
++  // take ftp:///, matching ha-bambulab. Accepts names (X1C) and cloud model codes (BL-P001).
++  // An unknown model keeps the previous sdcard behavior.
++  private usesSdcardUrl(): boolean {
++    const model = (this.config.model || "").toUpperCase().replace(/^BAMBU LAB/, "").replace(/[\s_]/g, "");
++    if (!model) return true;
++    return ["X1", "X1C", "X1CARBON", "X1E", "P1P", "P1S", "A1", "A1MINI",
++      "BL-P001", "BL-P002", "C11", "C12", "C13", "N1", "N2S"].includes(model);
++  }
++
+   private async sendCommand(
+     command: string,
+     params: Record<string, any> = {},
+@@ -334,15 +344,11 @@ export class BambuMQTTClient {
+     const useAms = options.use_ams !== false;
+     const amsMapping = options.ams_mapping || [0];
+     const h2d = this.isH2D();
++    const sdcard = this.usesSdcardUrl();
+ 
+-    let url: string;
+-    if (h2d) {
+-      const dir = (options.path || "/").replace(/\/$/, "");
+-      url = dir ? `ftp:///${dir}/${options.file}` : `ftp:///${options.file}`;
+-    } else {
+-      const dir = (options.path || "/cache/").replace(/\/$/, "");
+-      url = `file:///sdcard${dir}/${options.file}`;
+-    }
++    const dir = (options.path ?? (sdcard ? "/cache/" : "/")).replace(/^\/+|\/+$/g, "");
++    const relative = dir ? `${dir}/${options.file}` : options.file;
++    const url = sdcard ? `file:///sdcard/${relative}` : `ftp:///${relative}`;
+ 
+     const params: Record<string, any> = {
+       param: `Metadata/plate_${plate}.gcode`,
+@@ -366,8 +372,9 @@ export class BambuMQTTClient {
+     if (h2d) {
+       // nozzle_offset_cali: 0=off, 1=on, 2=auto (dual nozzle alignment check)
+       params.nozzle_offset_cali = options.nozzle_offset_cali ? 1 : 0;
+-    } else {
+-      // HA integration doesn't send file/md5 for H2D
++    }
++    if (sdcard) {
++      // HA integration doesn't send file/md5 for ftp:/// printers
+       params.file = options.file;
+     }
+ 

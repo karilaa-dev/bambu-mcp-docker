@@ -67,7 +67,7 @@ test('LAN and print opt-in advertise only the intended extra tools', async () =>
     ]);
     const start = tools.find(t => t.name === 'start_print');
     assert.equal(start.annotations.readOnlyHint, false);
-    assert.deepEqual(start.inputSchema.required.sort(), ['file', 'path', 'printer']);
+    assert.deepEqual(start.inputSchema.required.sort(), ['file', 'printer']);
     assert.ok(!new RegExp(start.inputSchema.properties.printer.pattern).test('all'));
     const blocked = await client.callTool({ name: 'start_print', arguments: { printer: 'lan-TEST', file: 'job.gcode', path: '/' } });
     assert.match(blocked.content[0].text, /Set the printer model/);

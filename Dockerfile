@@ -6,7 +6,8 @@ ADD --checksum=sha256:2232fd3b120eadaa02e2b03d74ed938606d8decabb537a739a8adf1ce4
 RUN tar xzf /tmp/bambu.tgz --strip-components=1 && npm ci --ignore-scripts --no-audit --no-fund
 COPY patches/ /tmp/patches/
 RUN apt-get update && apt-get install -y --no-install-recommends patch && \
-    patch --batch --fuzz=0 -p1 < /tmp/patches/cloud-login.patch && patch --batch --fuzz=0 -p1 < /tmp/patches/printer-mqtt.patch
+    patch --batch --fuzz=0 -p1 < /tmp/patches/cloud-login.patch && patch --batch --fuzz=0 -p1 < /tmp/patches/printer-mqtt.patch && \
+    patch --batch --fuzz=0 -p1 < /tmp/patches/project-file-url.patch
 RUN npm run build -- --sourceMap false --declaration false --declarationMap false && npm prune --omit=dev --ignore-scripts --no-audit && \
     rm dist/types.js dist/tools/signing.js dist/index.js
 

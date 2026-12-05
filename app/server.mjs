@@ -7,6 +7,8 @@ import { syncCloudPrinters } from './dist/tools/cloud.js';
 import { localPrinters } from './local-printers.mjs';
 import { listFiles } from './dist/ftp-client.js';
 import { captureCameraFrame } from './camera.mjs';
+import { printerFolder, printFileName } from './tool-args.mjs';
+import { logToolCalls } from './call-log.mjs';
 import { createUploadManager, MAX_CHUNK_BASE64, MAX_FILE_BYTES } from './sd-upload.mjs';
 
 const server = new McpServer({ name: 'bambu-cloud', version: '2.0.0' });
@@ -42,9 +44,11 @@ class PrinterFleet extends FleetManager {
 const fleet = new PrinterFleet();
 const readOnly = { readOnlyHint: true };
 const printer = z.string().regex(/^(printer|cloud|lan)-[A-Za-z0-9-]+$/).describe('One printer ID from list_printers');
-// Keep exposed patterns portable: some JSON Schema validators reject \0 as a backreference.
-const noControl = value => !/[\x00-\x1f]/.test(value);
-const directory = z.string().regex(/^\/[^\r\n]*$/).refine(p => noControl(p) && !p.split('/').includes('..'));
+// ChatGPT rejected calls to tools whose schemas used regex escapes, `default` or
+// `exclusiveMinimum` with a bare INVALID_ARGUMENT, while tools limited to plain types, lengths,
+// numeric bounds and backslash-free patterns worked. Keep schemas to that subset and validate
+// details in the handlers, where a bad value gets an actionable message.
+const folder = z.string().max(256);
 const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
 let discoveryIssue = 'Connecting to Bambu Cloud. Try again shortly.';
@@ -87,10 +91,11 @@ function lanTarget(id) {
 if (local.size) {
   server.registerTool('list_files', {
     description: 'List an SD directory on a locally configured printer over implicit FTPS.',
-    inputSchema: { printer, path: directory.default('/') }, annotations: readOnly,
+    inputSchema: { printer, path: folder.optional().describe('Printer folder to list; omit for "/" (storage root)') }, annotations: readOnly,
   }, async ({ printer, path }) => {
+    const dir = printerFolder(path);
     const { ip, accessCode } = lanTarget(printer);
-    return text(await listFiles(ip, accessCode, path));
+    return text(await listFiles(ip, accessCode, dir));
   });
   server.registerTool('get_camera_frame', {
     description: 'Get one JPEG from a locally configured chamber camera (supports port 6000 and RTSPS models).',
@@ -108,16 +113,19 @@ if (local.size) {
 
 if (process.env.ENABLE_START_PRINT === 'true') {
   server.registerTool('start_print', {
-    description: 'Start an existing sliced SD file on one printer. Prefer cloud MQTT, otherwise use connected LAN MQTT. Never repeat after a timeout. For 3MF supply plate and AMS mapping.',
+    description: 'Start an existing sliced file on one printer. path is its folder (omit for "/", where commit_sd_upload stores files) and file its bare name. Prefer cloud MQTT, otherwise use connected LAN MQTT. Never repeat after a timeout. For 3MF supply plate and ams_mapping.',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     inputSchema: {
-      printer, path: directory,
-      file: z.string().regex(/^[^/\\\r\n]+\.(3mf|gcode)$/i).refine(noControl),
-      plate: z.number().int().positive().optional(),
-      ams_mapping: z.array(z.number().int().min(-1)).min(1).optional(),
+      printer,
+      path: folder.optional().describe('Folder containing the file, e.g. "/"; omit for "/"'),
+      file: z.string().min(1).max(128).describe('Bare .gcode or .3mf file name, e.g. "part.gcode.3mf"'),
+      plate: z.number().int().min(1).max(64).optional().describe('1-based plate number of a sliced 3MF'),
+      ams_mapping: z.array(z.number().int().min(-1).max(255)).min(1).max(32).optional()
+        .describe('One AMS tray index per filament used by the plate, in slicer order; -1 for external spool'),
       use_ams: z.boolean().optional(),
     },
-  }, async ({ printer, ...options }) => {
+  }, async ({ printer, path, file, ...rest }) => {
+    const options = { path: printerFolder(path), file: printFileName(file), ...rest };
     if (/\.3mf$/i.test(options.file) && (!options.plate || !options.ams_mapping)) {
       throw new Error('Specify plate and ams_mapping for a sliced 3MF.');
     }
@@ -176,7 +184,9 @@ if (process.env.ENABLE_SD_UPLOAD === 'true' && local.size) {
   }, reply(args => uploads.cancel(args)));
 }
 
-await server.connect(new StdioServerTransport());
+const transport = new StdioServerTransport();
+await server.connect(transport);
+logToolCalls(transport);
 for (const [serial, entry] of local) {
   const id = `lan-${serial}`;
   lanIssues.set(id, `Connecting to ${id}.`);
