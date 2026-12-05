@@ -8,6 +8,7 @@ import { localPrinters } from './local-printers.mjs';
 import { listFiles } from './dist/ftp-client.js';
 import { captureCameraFrame } from './camera.mjs';
 import { printerFolder, printFileName } from './tool-args.mjs';
+import { logToolCalls } from './call-log.mjs';
 import { createUploadManager, MAX_CHUNK_BASE64, MAX_FILE_BYTES } from './sd-upload.mjs';
 
 const server = new McpServer({ name: 'bambu-cloud', version: '2.0.0' });
@@ -183,7 +184,9 @@ if (process.env.ENABLE_SD_UPLOAD === 'true' && local.size) {
   }, reply(args => uploads.cancel(args)));
 }
 
-await server.connect(new StdioServerTransport());
+const transport = new StdioServerTransport();
+await server.connect(transport);
+logToolCalls(transport);
 for (const [serial, entry] of local) {
   const id = `lan-${serial}`;
   lanIssues.set(id, `Connecting to ${id}.`);

@@ -10,7 +10,7 @@ import { printerFolder, printFileName } from '/opt/bambu/tool-args.mjs';
 const FILE = 'fixture-plate.gcode.3mf';
 const CHATGPT_START = { printer: 'printer-FIXTURE', path: '/', file: FILE, plate: 1, ams_mapping: [3], use_ams: true };
 
-async function withServer(env, fn) {
+async function withServer(env, fn, stderr = 'inherit') {
   mkdirSync('/tmp/connector-config', { recursive: true });
   const transport = new StdioClientTransport({
     command: 'node', args: ['--experimental-test-module-mocks', '/opt/bambu/server.mjs'],
@@ -19,11 +19,13 @@ async function withServer(env, fn) {
       BAMBU_LAN_IP: '192.0.2.1', BAMBU_LAN_ACCESS_CODE: 'test1234', ENABLE_START_PRINT: 'true', ENABLE_SD_UPLOAD: 'true',
       TEST_LAN_READS: '1', NODE_OPTIONS: '--import=/tests/printer-fixture.mjs', ...env,
     },
-    stderr: 'inherit',
+    stderr,
   });
   const client = new Client({ name: 'connector-test', version: '1' });
+  let log = '';
+  transport.stderr?.on('data', chunk => { log += chunk; });
   await client.connect(transport);
-  try { await fn(client); } finally { await client.close(); }
+  try { await fn(client, () => log); } finally { await client.close(); }
 }
 
 // The subset every tool that worked through ChatGPT used. Anything else must be checked in the handler.
@@ -138,4 +140,21 @@ test('X2D and other non-legacy printers get ftp:/// project URLs; legacy printer
     assert.equal(params.file, FILE);
   }
   assert.equal((await projectFile('P1S', { path: '/' })).params.url, `file:///sdcard/${FILE}`);
+});
+
+test('each tools/call is logged with name and outcome, never arguments', async () => {
+  await withServer({}, async (client, log) => {
+    await client.callTool({ name: 'start_print', arguments: CHATGPT_START });
+    await client.callTool({ name: 'start_print', arguments: { ...CHATGPT_START, path: '/../secret-dir' } });
+    await client.callTool({ name: 'list_files', arguments: { printer: 'printer-FIXTURE' } });
+    await client.callTool({ name: 'no_such_tool', arguments: {} });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const lines = log().split('\n').filter(line => line.startsWith('tools/call '));
+    assert.equal(lines.length, 4, log());
+    assert.match(lines[0], /^tools\/call start_print -> ok \(\d+ ms\)$/);
+    assert.match(lines[1], /^tools\/call start_print -> tool error: path must not contain/);
+    assert.match(lines[2], /^tools\/call list_files -> ok/);
+    assert.match(lines[3], /^tools\/call no_such_tool -> tool error: .*not found/);
+    for (const secret of ['test1234', FILE, '"ams_mapping"']) assert.ok(!log().includes(secret), `${secret} leaked into logs`);
+  }, 'pipe');
 });
