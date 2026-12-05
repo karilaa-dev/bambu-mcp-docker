@@ -2,9 +2,6 @@
 set -eu
 umask 077
 cd /opt/bambu
-key=${TUNNEL_KEY_FILE:-/config/runtime-key}
-key_ref="file:$key"
-if [ -n "${CONTROL_PLANE_API_KEY:-}" ]; then key_ref=env:CONTROL_PLANE_API_KEY; fi
 fail() { echo "$*" >&2; exit 1; }
 tty_required() { [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || fail 'Run this command from an interactive console (docker exec -it).'; }
 config_dir() {
@@ -12,69 +9,29 @@ config_dir() {
         fail 'Mount /config with write and directory access for the container UID:GID.'
     mkdir -p "$BAMBU_MCP_CONFIG_DIR" || fail "Cannot create $BAMBU_MCP_CONFIG_DIR."
 }
-check() {
-    config_dir
-    case ${ENABLE_START_PRINT:-false} in true|false) ;; *) fail 'ENABLE_START_PRINT must be true or false.' ;; esac
-    case ${ENABLE_SD_UPLOAD:-false} in true|false) ;; *) fail 'ENABLE_SD_UPLOAD must be true or false.' ;; esac
-    case ${BAMBU_PRINTER_SERIAL:-} in *[!a-zA-Z0-9]*) fail 'BAMBU_PRINTER_SERIAL must contain only the letters and digits from the printer serial number.' ;; esac
-    if [ -n "${BAMBU_PRINTER_SERIAL:-}" ] && [ "${ENABLE_START_PRINT:-false}" = true ]; then
-        case ${BAMBU_PRINTER_MODEL:-} in *[a-zA-Z0-9]*) ;; *) fail 'Set BAMBU_PRINTER_MODEL (for example P1S or H2D) when enabling start_print with a serial.' ;; esac
-    fi
-    lan_err=$(node --input-type=module -e 'import { validateEnvLan } from "./local-printers.mjs"; const e = validateEnvLan(); if (e) console.log(e);')
-    [ -z "$lan_err" ] || fail "$lan_err"
-    if [ "${ENABLE_SD_UPLOAD:-false}" = true ]; then
-        node --input-type=module -e 'import { localPrinters } from "./local-printers.mjs"; if (!localPrinters().length) process.exit(1)' ||
-            fail 'ENABLE_SD_UPLOAD=true needs a LAN printer. Set Printer LAN IP and Printer Access code (or run bambu lan), then restart.'
-    fi
-    node -e 'if (!/^tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}$/.test(process.env.CONTROL_PLANE_TUNNEL_ID || "")) process.exit(1)' ||
-        fail 'Set CONTROL_PLANE_TUNNEL_ID to the complete ID from Platform, then recreate the container.'
-    if [ -z "${CONTROL_PLANE_API_KEY:-}" ]; then
-        [ -f "$key" ] && [ -r "$key" ] && [ -s "$key" ] || fail 'Missing runtime key. Set the template key or run bambu tunnel-key.'
-    fi
-    node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { localPrinters } from "./local-printers.mjs";
-        const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length) process.exit(1)' ||
-        fail 'Missing or invalid Bambu credentials. Run bambu login, set the LAN environment variables, or run bambu lan.'
-}
-read_secret() {
-    tty_required
-    secret=$(node read-secret.mjs "$1")
-    [ -n "$secret" ] || fail 'Empty input.'
-}
-usage='Commands: check | login | tunnel-key | lan SERIAL IPV4 [MODEL] | health | diagnose | status | serve'
+usage='Commands: check | login | lan SERIAL IPV4 [MODEL] | health | diagnose | status | serve'
 case ${1:-help} in
-    serve)
-        # A stopped container has no Unraid console. Park for setup, then an explicit restart.
-        if ! (check); then
-            echo 'Setup incomplete. Run bambu check after setup, then restart bambu-mcp.' >&2
-            exec sleep infinity
-        fi
-        exec /opt/tunnel/tunnel-client-runtime run \
-            --control-plane.api-key "$key_ref" \
-            --mcp.command 'node /opt/bambu/server.mjs' \
-            --health.listen-addr 127.0.0.1:8080
-        ;;
-    check) check; echo 'Local configuration present.' ;;
-    login) config_dir; tty_required; exec node dist/login-cli.js ;;
-    tunnel-key)
-        [ -z "${CONTROL_PLANE_API_KEY:-}" ] || fail 'Update the OpenAI runtime API key in the template, or clear it to use a key file.'
+    serve|check)
+        case ${BAMBU_PRINTER_SERIAL:-} in *[!a-zA-Z0-9]*) fail 'BAMBU_PRINTER_SERIAL must contain only the letters and digits from the printer serial number.' ;; esac
+        node --input-type=module -e 'import { validateEnvLan } from "./local-printers.mjs";
+            const error = validateEnvLan(); if (error) { console.error(error); process.exit(1); }'
+        if [ "$1" = serve ]; then exec node server.mjs; fi
         config_dir
-        [ "$key" = /config/runtime-key ] || fail 'Update the externally mounted TUNNEL_KEY_FILE at its source.'
-        read_secret 'Restricted OpenAI tunnel runtime key'
-        tmp=$(mktemp /config/.runtime-key.XXXXXX)
-        trap 'rm -f "$tmp"' EXIT
-        printf '%s\n' "$secret" > "$tmp"
-        mv -f "$tmp" "$key"
-        echo 'Key saved. Restart the container to use it.'
+        node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { loadConfig } from "./dist/config.js"; import { localPrinters } from "./local-printers.mjs";
+            const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length && !loadConfig().printers.some(p => p.mode !== "cloud")) process.exit(1)' ||
+            fail 'Missing or invalid Bambu credentials. Use add_printer, set the LAN environment variables, or run bambu login or bambu lan.'
+        echo 'Local configuration present.'
         ;;
+    login) config_dir; tty_required; exec node dist/login-cli.js ;;
     lan)
         [ "$#" = 3 ] || [ "$#" = 4 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4 [MODEL]'
         config_dir
-        read_secret 'Printer Access code'
+        tty_required
+        secret=$(node read-secret.mjs 'Printer Access code')
         shift
         printf '%s' "$secret" | node lan.mjs "$@"
         ;;
-    status|diagnose) exec node health.mjs diagnose ;;
-    health) exec node health.mjs health ;;
+    status|diagnose|health) exec node health.mjs "$1" ;;
     help|-h|--help) echo "$usage" ;;
     *) fail "$usage" ;;
 esac

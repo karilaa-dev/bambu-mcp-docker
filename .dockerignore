@@ -1,8 +1,7 @@
 **
 !Dockerfile
 !patches/
-!patches/cloud-login.patch
-!patches/printer-mqtt.patch
+!patches/*
 !app/
 !app/*.mjs
 !bin/

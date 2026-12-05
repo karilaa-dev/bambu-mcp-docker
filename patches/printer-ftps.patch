@@ -1,0 +1,234 @@
+--- a/src/ftp-client.ts
++++ b/src/ftp-client.ts
+@@ -1,22 +1,22 @@
++import { readFileSync } from "node:fs";
+ import { Client } from "basic-ftp";
+-import type { FileInfo } from "./types.js";
++import type { FileInfo, PrinterConfig } from "./types.js";
+ import * as path from "path";
+
++type FtpTarget = Pick<PrinterConfig, "host" | "accessCode" | "serialNumber">;
++
+ export async function withFtpClient<T>(
+-  host: string,
+-  accessCode: string,
++  target: FtpTarget,
+   fn: (client: Client) => Promise<T>,
+ ): Promise<T> {
+   const client = new Client();
+   client.ftp.verbose = false;
+   try {
++    const { host, accessCode, serialNumber } = target;
++    if (!host || !accessCode || !serialNumber) throw new Error("Configure LAN access for this printer.");
+     await client.access({
+-      host,
+-      port: 990,
+-      user: "bblp",
+-      password: accessCode,
+-      secure: "implicit",
+-      secureOptions: { rejectUnauthorized: false },
++      host, port: 990, user: "bblp", password: accessCode, secure: "implicit",
++      secureOptions: { ca: readFileSync("/opt/bambu/printer-ca.pem"), servername: serialNumber, rejectUnauthorized: true },
+     });
+     return await fn(client);
+   } finally {
+@@ -25,11 +25,10 @@
+ }
+
+ export async function listFiles(
+-  host: string,
+-  accessCode: string,
++  target: FtpTarget,
+   remotePath: string = "/",
+ ): Promise<FileInfo[]> {
+-  return withFtpClient(host, accessCode, async (client) => {
++  return withFtpClient(target, async (client) => {
+     const list = await client.list(remotePath);
+     return list.map((f) => ({
+       name: f.name,
+@@ -41,34 +40,31 @@
+ }
+
+ export async function uploadFile(
+-  host: string,
+-  accessCode: string,
++  target: FtpTarget,
+   localPath: string,
+   remotePath?: string,
+ ): Promise<void> {
+   const remote = remotePath || `/${path.basename(localPath)}`;
+-  return withFtpClient(host, accessCode, async (client) => {
++  return withFtpClient(target, async (client) => {
+     await client.uploadFrom(localPath, remote);
+   });
+ }
+
+ export async function deleteFile(
+-  host: string,
+-  accessCode: string,
++  target: FtpTarget,
+   remotePath: string,
+ ): Promise<void> {
+-  return withFtpClient(host, accessCode, async (client) => {
++  return withFtpClient(target, async (client) => {
+     await client.remove(remotePath);
+   });
+ }
+
+ export async function downloadFile(
+-  host: string,
+-  accessCode: string,
++  target: FtpTarget,
+   remotePath: string,
+   localPath: string,
+ ): Promise<void> {
+-  return withFtpClient(host, accessCode, async (client) => {
++  return withFtpClient(target, async (client) => {
+     await client.downloadTo(localPath, remotePath);
+   });
+ }
+--- a/src/tools/files.ts
++++ b/src/tools/files.ts
+@@ -30,8 +30,7 @@
+       const results = await Promise.allSettled(
+         printers.map(async (conn) => {
+           const files = await ftp.listFiles(
+-            conn.config.host,
+-            conn.config.accessCode,
++            conn.config,
+             dir,
+           );
+
+@@ -115,8 +114,7 @@
+
+       return fleet.executeOnPrinters(printer, async (conn) => {
+         await ftp.uploadFile(
+-          conn.config.host,
+-          conn.config.accessCode,
++          conn.config,
+           local_path,
+           remote_path,
+         );
+@@ -152,8 +150,7 @@
+
+       return fleet.executeOnPrinters(printer, async (conn) => {
+         await ftp.deleteFile(
+-          conn.config.host,
+-          conn.config.accessCode,
++          conn.config,
+           remote_path,
+         );
+         return `Deleted ${remote_path}.`;
+@@ -203,8 +200,7 @@
+       const conn = printers[0];
+       try {
+         await ftp.downloadFile(
+-          conn.config.host,
+-          conn.config.accessCode,
++          conn.config,
+           remote_path,
+           local_path,
+         );
+--- a/src/tools/print-control.ts
++++ b/src/tools/print-control.ts
+@@ -2,10 +2,12 @@
+ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+ import type { FleetManager } from "../fleet-manager.js";
+ import { downloadFile } from "../ftp-client.js";
+-import { execSync } from "child_process";
++import { randomUUID } from "node:crypto";
++import type { PrinterConfig } from "../types.js";
++import { execFileSync } from "child_process";
+ import { tmpdir } from "os";
+ import { join } from "path";
+-import { unlinkSync, readFileSync } from "fs";
++import { unlinkSync } from "fs";
+
+ interface PlateInfo {
+   plate: number;
+@@ -13,43 +15,27 @@
+   filament_ids: number[];
+ }
+
+-// Cache 3MF analysis results keyed by remote path to avoid re-downloading
+-const plateInfoCache = new Map<string, { info: PlateInfo; timestamp: number }>();
+-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+-
+-/**
+- * Detect which plate has gcode and read its filament metadata from the 3MF.
+- * Results are cached to avoid redundant downloads when printing the same
+- * file across multiple printers.
+- */
+ async function detect3mfInfo(
+-  host: string,
+-  accessCode: string,
++  target: PrinterConfig,
+   remotePath: string,
+ ): Promise<PlateInfo | undefined> {
+-  // Check cache first (keyed by filename, not host, since plate info is the same)
+-  const cacheKey = remotePath;
+-  const cached = plateInfoCache.get(cacheKey);
+-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+-    return cached.info;
+-  }
+-
+-  const tmp = join(tmpdir(), `bambu-mcp-${Date.now()}.3mf`);
++  if (!target.accessCode) throw new Error("Configure LAN access or specify plate and ams_mapping.");
++  const tmp = join(tmpdir(), `bambu-mcp-${randomUUID()}.3mf`);
+   try {
+-    await downloadFile(host, accessCode, remotePath, tmp);
+-    const output = execSync(`unzip -l "${tmp}"`, { encoding: "utf-8" });
++    await downloadFile(target, remotePath, tmp);
++    const output = execFileSync("unzip", ["-l", tmp], { encoding: "utf-8" });
+     const matches = output.matchAll(/Metadata\/plate_(\d+)\.gcode\b/g);
+     const plates = Array.from(matches, (m) => parseInt(m[1], 10)).sort(
+       (a, b) => a - b,
+     );
+-    if (plates.length === 0) return undefined;
++    if (plates.length === 0) throw new Error("No sliced plates found.");
+
+     const plate = plates[0];
+     let filamentColors: string[] = [];
+     let filamentIds: number[] = [];
+
+     try {
+-      const json = execSync(`unzip -p "${tmp}" "Metadata/plate_${plate}.json"`, {
++      const json = execFileSync("unzip", ["-p", tmp, `Metadata/plate_${plate}.json`], {
+         encoding: "utf-8",
+       });
+       const meta = JSON.parse(json);
+@@ -57,11 +43,9 @@
+       filamentIds = meta.filament_ids || [];
+     } catch {}
+
+-    const info = { plate, filament_colors: filamentColors, filament_ids: filamentIds };
+-    plateInfoCache.set(cacheKey, { info, timestamp: Date.now() });
+-    return info;
+-  } catch {
+-    return undefined;
++    return { plate, filament_colors: filamentColors, filament_ids: filamentIds };
++  } catch (error) {
++    throw new Error(`Could not read sliced plate metadata. Specify plate and ams_mapping. ${(error as Error).message}`);
+   } finally {
+     try {
+       unlinkSync(tmp);
+@@ -252,8 +236,7 @@
+         if (needs3mfDetection) {
+           const remotePath = `${(path || "/").replace(/\/$/, "")}/${file}`;
+           const info = await detect3mfInfo(
+-            conn.config.host,
+-            conn.config.accessCode,
++            conn.config,
+             remotePath,
+           );
+           if (info) {
+@@ -338,8 +321,7 @@
+           if (needs3mfDetection) {
+             const remotePath = `${(job.path || "/").replace(/\/$/, "")}/${job.file}`;
+             const info = await detect3mfInfo(
+-              conn.config.host,
+-              conn.config.accessCode,
++              conn.config,
+               remotePath,
+             );
+             if (info) {

@@ -1,5 +1,4 @@
 // One stderr line per tools/call so container logs show which tool ran and how it ended.
-// The tunnel client logs only that a command was forwarded. Arguments are never logged.
 export function logToolCalls(transport, log = line => console.error(line)) {
   const pending = new Map();
   const receive = transport.onmessage;

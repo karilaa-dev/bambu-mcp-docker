@@ -7,14 +7,10 @@ RUN tar xzf /tmp/bambu.tgz --strip-components=1 && npm ci --ignore-scripts --no-
 COPY patches/ /tmp/patches/
 RUN apt-get update && apt-get install -y --no-install-recommends patch && \
     patch --batch --fuzz=0 -p1 < /tmp/patches/cloud-login.patch && patch --batch --fuzz=0 -p1 < /tmp/patches/printer-mqtt.patch && \
-    patch --batch --fuzz=0 -p1 < /tmp/patches/project-file-url.patch
+    patch --batch --fuzz=0 -p1 < /tmp/patches/project-file-url.patch && patch --batch --fuzz=0 -p1 < /tmp/patches/printer-ftps.patch && \
+    patch --batch --fuzz=0 -p1 < /tmp/patches/runtime-tools.patch
 RUN npm run build -- --sourceMap false --declaration false --declarationMap false && npm prune --omit=dev --ignore-scripts --no-audit && \
-    rm dist/types.js dist/tools/signing.js dist/index.js
-
-FROM base AS tunnel
-WORKDIR /release
-ADD --checksum=sha256:4160aa11731139c9403b71fa90bc4a92f9680b85af13d8d65e57dedc68c94ac5 https://github.com/openai/tunnel-client/releases/download/v0.0.22/tunnel-client-runtime-v0.0.22-linux-amd64.zip /tmp/runtime.zip
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates unzip && unzip -q /tmp/runtime.zip && ./tunnel-client-runtime --version
+    cp /tmp/patches/app-cert.js dist/types.js
 
 FROM base AS ffmpeg
 WORKDIR /ffmpeg
@@ -38,19 +34,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 FROM base
 WORKDIR /opt/bambu
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 ADD --chmod=0444 --checksum=sha256:36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0 https://raw.githubusercontent.com/bambulab/BambuStudio/0fb12db2029d38b100d9498c2af309c347a40946/resources/cert/printer.cer /opt/bambu/printer-ca.pem
 COPY --from=build /build/package.json /build/LICENSE /build/README.md ./
 COPY --from=build /build/dist ./dist
 COPY --from=build /build/node_modules ./node_modules
-COPY --from=tunnel /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=tunnel /release/ /opt/tunnel/
 COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg /ffmpeg/LICENSE.md /ffmpeg/COPYING.LGPLv2.1 /opt/ffmpeg/
 COPY app/ ./
 COPY --chmod=755 bin/bambu /usr/local/bin/bambu
 ENV HOME=/config BAMBU_MCP_CONFIG_DIR=/config/bambu
-RUN mkdir -p -m 0700 /config && chown 99:100 /config
+RUN mkdir -p -m 0700 /config /files && chown 99:100 /config /files
 USER 99:100
+VOLUME /files
+EXPOSE 8000
 ENTRYPOINT ["bambu"]
 CMD ["serve"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD ["bambu", "health"]
