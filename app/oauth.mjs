@@ -33,7 +33,7 @@ function readConfig() {
     if (typeof config?.[field] !== 'string' || !config[field]) throw new Error(`Missing OAuth setting: ${field}`);
   }
   const serial = process.env.BAMBU_PRINTER_SERIAL;
-  if (!serial || !/^[A-Za-z0-9]+$/.test(serial)) throw new Error('Set BAMBU_PRINTER_SERIAL to the serial number of the printer to authorize.');
+  if (serial && !/^[A-Za-z0-9]+$/.test(serial)) throw new Error('Set BAMBU_PRINTER_SERIAL to the serial number of the printer to authorize.');
   if (process.env.BAMBU_ONBOARDING_LAN_IP && !isIPv4(process.env.BAMBU_ONBOARDING_LAN_IP)) throw new Error('BAMBU_ONBOARDING_LAN_IP must be an IPv4 address.');
   const resource = URL.parse(config.server_url);
   if (resource?.protocol !== 'https:' || resource.username || resource.password || resource.search || resource.hash || resource.pathname !== '/mcp') {
@@ -93,17 +93,14 @@ function scopesFor(requested, allowed = supportedScopes) {
   return [...new Set(requested)];
 }
 
-function loginForm(res, id, grant, status = 200, error = '') {
-  // Render only server-generated identifiers and fixed copy. Never reflect credential fields.
-  const form = (action, title, fields, submit, secondary = '') => `<form method="post" action="/login" aria-labelledby="${action}">
-<h2 id="${action}">${title}</h2><input type="hidden" name="request_id" value="${id}">
-${fields}<button type="submit" name="action" value="${action}">${submit}</button>${secondary}</form>`;
-  const forms = [];
-  if (grant.cloud || grant.lan) {
-    const connected = [grant.cloud && 'Bambu Cloud', grant.lan && 'printer LAN access'].filter(Boolean).join(' and ');
-    const offline = grant.cloudOffline ? '<button type="submit" name="action" value="authorize_offline">Continue with cloud control offline</button>' : '';
-    forms.push(form('authorize', 'Authorize ChatGPT', `<p>Verified ${connected}. ChatGPT will be able to read printer status, manage files and control prints.</p>`, grant.cloudOffline ? 'Retry cloud connection' : 'Allow ChatGPT to access my printer', offline));
+function setupForms(grant, form) {
+  const serialField = id => `<label for="${id}">Printer serial number</label>
+<input id="${id}" name="serial" value="${grant.serial || grant.defaultSerial || ''}" pattern="[A-Za-z0-9]+" maxlength="64" autocapitalize="none" spellcheck="false" ${grant.serial ? 'readonly' : 'required'}>`;
+  if (grant.needsOwner) {
+    return form('unlock', 'Unlock printer setup', `<p>Enter the OAuth client secret you used to configure this connector in ChatGPT to choose a printer for this server.</p>
+<label for="setup-secret">Connector client secret</label><input id="setup-secret" type="password" name="setup_secret" autocomplete="current-password" required>`, 'Continue to printer setup');
   }
+  const forms = [];
   if (!grant.cloud) {
     if (grant.cloudLogin?.candidate) {
       const reset = '<button type="submit" name="action" value="cloud_reset" formnovalidate>Use a different Bambu account</button>';
@@ -119,23 +116,61 @@ ${fields}<button type="submit" name="action" value="${action}">${submit}</button
 <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>`, 'Verify code',
       '<button type="submit" name="action" value="cloud_reset" formnovalidate>Request another code</button>'));
     } else {
-      forms.push(form('cloud_send', 'Connect Bambu Cloud', `<label for="email">Bambu account email</label>
+      forms.push(form('cloud_send', 'Connect Bambu Cloud', `${serialField('cloud-serial')}<label for="email">Bambu account email</label>
 <input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required>
 <label for="region">Account region</label><select id="region" name="region"><option value="US">Global</option><option value="China">Mainland China</option></select>`, 'Send verification code'));
     }
   }
-  if (process.env.BAMBU_ONBOARDING_LAN_IP && !grant.lan) {
-    forms.push(form('lan', 'Connect over LAN', `<label for="access_code">LAN access code from your printer</label>
-<input id="access_code" name="access_code" type="password" autocomplete="current-password" pattern="[A-Za-z0-9]{8}" maxlength="8" required>`, 'Verify LAN access'));
+  if (!grant.lan) {
+    forms.push(form('lan', 'Connect over LAN', `${serialField('lan-serial')}
+<label for="lan-ip">Printer LAN IP address</label>
+<input id="lan-ip" name="ip" value="${grant.ip || ''}" placeholder="192.168.1.50" maxlength="15" spellcheck="false" required>
+<label for="lan-model">Printer model (optional)</label><input id="lan-model" name="model" maxlength="40" placeholder="P1S">
+<label for="access_code">Printer access code</label><p id="lan-help">Find the eight-character code in your printer’s network settings to enable SD file transfers and camera setup.</p>
+<input id="access_code" aria-describedby="lan-help" name="access_code" type="password" autocomplete="current-password" pattern="[A-Za-z0-9]{8}" maxlength="8" required>`, 'Verify LAN access'));
   }
+  if (grant.cloud || grant.lan) {
+    let label = 'Review connection';
+    if (!grant.lan) label = 'Skip LAN and review';
+    if (!grant.cloud) label = 'Skip Bambu Cloud and review';
+    forms.push(form('review', 'Ready to continue?', '', label));
+  }
+  return forms.join('');
+}
+
+function loginForm(res, id, grant, status = 200, error = '') {
+  // Only validated serials and IPv4 addresses may be echoed. Never reflect credentials.
+  const form = (action, title, fields, submit, secondary = '') => `<form method="post" action="/login" aria-labelledby="${action}">
+<h2 id="${action}">${title}</h2><input type="hidden" name="request_id" value="${id}">
+${fields}<button type="submit" name="action" value="${action}">${submit}</button>${secondary}</form>`;
+  const title = grant.reviewing ? 'Review ChatGPT access' : 'Set up your printer';
+  const summary = `<dl><div><dt>Bambu Cloud</dt><dd>${grant.cloud ? 'Verified' : grant.reviewing ? 'Skipped' : 'Awaiting setup'}</dd></div>
+<div><dt>Printer LAN</dt><dd>${grant.lan ? 'Verified' : grant.reviewing ? 'Skipped' : 'Awaiting setup'}</dd></div></dl>`;
+  const offline = grant.cloudOffline ? '<button type="submit" name="action" value="authorize_offline">Return to ChatGPT with cloud control offline</button>' : '';
+  const content = grant.reviewing
+    ? form('authorize', 'Allow printer access?', '<p>ChatGPT can read printer status, manage files and control prints. Approving saves the verified connections for future requests.</p>',
+      grant.cloudOffline ? 'Retry cloud connection' : 'Allow access and return to ChatGPT',
+      offline + '<button type="submit" name="action" value="edit_setup">Back to printer setup</button>')
+    : setupForms(grant, form);
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
   // Preserve Origin on form POSTs without including the authorization query in Referer.
   res.set('Referrer-Policy', 'strict-origin');
   res.status(status).send(`<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect Bambu MCP</title>
-<style>body{font:1rem/1.5 system-ui;max-width:28rem;margin:5vh auto;padding:0 1rem}form{border-top:1px solid #999;margin-top:1.5rem}label,input,select,button{display:block}input,select,button{box-sizing:border-box;font:inherit;padding:.65rem;width:100%;margin:.25rem 0 1rem;min-height:3rem}</style>
-<main><h1>Connect Bambu MCP</h1><p>Verify access to your configured printer. Bambu MCP saves the connection for future printer requests.</p>
-${error ? `<p role="alert">${error}</p>` : ''}${forms.join('')}</main></html>`);
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Bambu MCP</title>
+<style>
+body{font:1rem/1.5 system-ui;color:#192d26;background:#f4f7f5;max-width:33rem;margin:2rem auto;padding:0 1rem}
+h1,h2{line-height:1.2;margin:.3rem 0 .8rem}h2{font-size:1.25rem}
+dl,form{background:white;border:1px solid #c4d2c9;border-radius:.8rem;padding:1.2rem;margin:1rem 0}
+dl div{display:flex;justify-content:space-between;gap:1rem}dl div+div{margin-top:.5rem}dd{margin:0;font-weight:600}
+label,input,select,button{display:block}input,select,button{box-sizing:border-box;font:inherit;padding:.65rem;width:100%;min-height:3rem;border:1px solid #65786e;border-radius:.4rem}
+input,select{margin:.25rem 0 1rem}button{background:#176249;color:white;cursor:pointer;font-weight:600}
+button+button{margin-top:.5rem;background:white;color:#174e3b}:focus-visible{outline:3px solid #185cad;outline-offset:3px}
+[role=alert]{padding:.75rem;background:#fff0de;border-inline-start:4px solid #935015}
+</style><main><small>Step ${grant.reviewing ? '2' : '1'} of 2</small><h1>${title}</h1>
+<p>${grant.reviewing ? 'Check your connections before returning to ChatGPT.' : 'Verify the connections you want to use. You’ll review them before granting ChatGPT access.'}</p>
+${grant.needsOwner ? '' : summary}
+${grant.reviewing ? `<p>Printer <strong>${grant.serial}</strong>${grant.lan ? ` at <strong>${grant.lan.ip}</strong>` : ''}</p>` : ''}
+${error ? `<p role="alert">${error}</p>` : ''}${content}</main></html>`);
 }
 
 export function installOAuth(app, onboard) {
@@ -206,7 +241,7 @@ export function installOAuth(app, onboard) {
       return res.redirect(callback.href);
     }
     const browser = randomToken();
-    const id = remember(pending, { browser, callback, redirect: redirect_uri, scopes, challenge: code_challenge, failures: 0 }, 600);
+    const id = remember(pending, { defaultSerial: config.serial, ip: process.env.BAMBU_ONBOARDING_LAN_IP, needsOwner: !config.serial, browser, callback, redirect: redirect_uri, scopes, challenge: code_challenge, failures: 0 }, 600);
     res.cookie(cookieName, browser, { ...cookie, maxAge: 600000 });
     loginForm(res, id, pending.get(id));
   });
@@ -214,7 +249,7 @@ export function installOAuth(app, onboard) {
   const proofLimit = rateLimit({
     ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true,
     requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.statusCode >= 500,
-    skip: req => !['cloud_verify', 'cloud_account', 'cloud_printer', 'lan'].includes(req.body?.action),
+    skip: req => !['unlock', 'cloud_verify', 'cloud_account', 'cloud_printer', 'lan'].includes(req.body?.action),
   });
   app.post('/login', rateLimit({ ...limit, limit: 60 }), express.urlencoded({ extended: false, limit: '8kb' }), sendLimit, proofLimit, async (req, res) => {
     const { request_id, action } = req.body || {};
@@ -224,13 +259,26 @@ export function installOAuth(app, onboard) {
       return res.status(403).send('Sign-in request expired or invalid. Reconnect from ChatGPT.');
     }
     if (grant.busy) return res.status(409).send('A verification is in progress.');
-    if (action === 'cloud_reset' && grant.challengeType && !grant.cloud) {
-      grant.challengeType = undefined;
-      delete grant.cloudLogin;
+    if (grant.needsOwner) {
+      if (action !== 'unlock' || !equal(req.body.setup_secret, client.client_secret)) {
+        return loginForm(res, request_id, grant, 403, 'Enter the client secret from this server’s OAuth configuration.');
+      }
+      grant.needsOwner = false;
+      grant.owner = true;
+      return loginForm(res, request_id, grant);
+    }
+    if (action === 'review') {
+      if (!grant.cloud && !grant.lan) return res.status(403).send('Verify access to your printer first.');
+      grant.reviewing = true;
+      return loginForm(res, request_id, grant);
+    }
+    if (action === 'edit_setup') {
+      grant.reviewing = false;
+      grant.cloudOffline = false;
       return loginForm(res, request_id, grant);
     }
     if (action === 'authorize' || action === 'authorize_offline') {
-      if (!grant.cloud && !grant.lan) return res.status(403).send('Verify access to your printer first.');
+      if (!grant.reviewing) return loginForm(res, request_id, grant, 403, 'Review your connections before granting access.');
       if (action === 'authorize_offline' && !grant.cloudOffline) return res.sendStatus(400);
       if (action === 'authorize') {
         grant.busy = true;
@@ -251,16 +299,42 @@ export function installOAuth(app, onboard) {
       grant.callback.searchParams.set('code', code);
       return res.clearCookie(cookieName, cookie).redirect(303, grant.callback.href);
     }
+    if (grant.reviewing) return loginForm(res, request_id, grant, 409, 'Go back to printer setup to change your connections.');
+    if (action === 'cloud_reset' && grant.challengeType && !grant.cloud) {
+      grant.challengeType = undefined;
+      delete grant.cloudLogin;
+      if (!grant.lan) delete grant.serial;
+      return loginForm(res, request_id, grant);
+    }
     const candidate = grant.cloudLogin?.candidate;
-    const allowed = (action === 'lan' && process.env.BAMBU_ONBOARDING_LAN_IP && !grant.lan)
+    const allowed = (action === 'lan' && !grant.lan)
       || (action === 'cloud_send' && !grant.cloud && !grant.challengeType)
       || (action === 'cloud_verify' && !grant.cloud && grant.challengeType && !candidate)
       || (action === 'cloud_account' && candidate && !candidate.username)
       || (action === 'cloud_printer' && candidate?.username);
     if (!allowed) return res.status(400).send('This verification step is unavailable.');
+    const serial = req.body.serial ?? grant.serial ?? grant.defaultSerial;
+    if (typeof serial !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(serial) || (grant.serial && grant.serial !== serial)) {
+      return loginForm(res, request_id, grant, 400, 'Enter the serial number from your printer. Both connections must use the same printer.');
+    }
+    if (!grant.owner && !grant.serial && serial !== config.serial) {
+      grant.defaultSerial = serial;
+      grant.needsOwner = true;
+      return loginForm(res, request_id, grant);
+    }
+    if (action === 'lan') {
+      const ip = req.body.ip ?? grant.ip;
+      if (!isIPv4(ip)) return loginForm(res, request_id, grant, 400, 'Enter the printer’s IPv4 address, such as 192.168.1.50.');
+      grant.ip = ip;
+      if (!grant.owner && !grant.cloud && ip !== process.env.BAMBU_ONBOARDING_LAN_IP) {
+        grant.needsOwner = true;
+        return loginForm(res, request_id, grant);
+      }
+    }
     grant.busy = true;
     try {
-      const result = await onboard(action, req.body, grant);
+      const result = await onboard(action, { ...req.body, serial }, grant);
+      grant.serial = serial;
       if (grant.expires <= now()) return res.status(403).send('Sign-in request expired. Reconnect from ChatGPT.');
       grant.cloudOffline = false;
       if (action === 'cloud_send') grant.challengeType = 'email';
@@ -276,6 +350,7 @@ export function installOAuth(app, onboard) {
       if (err instanceof PrinterOwnershipError) {
         grant.challengeType = undefined;
         delete grant.cloudLogin;
+        if (!grant.lan) delete grant.serial;
         return loginForm(res, request_id, grant, 401, 'Bambu Cloud could not confirm this printer belongs to your account. Check the account in Bambu Handy.');
       }
       const message = action === 'cloud_send' ? 'Could not send a code. Check your Bambu account email and region.'

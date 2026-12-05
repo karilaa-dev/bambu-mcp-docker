@@ -46,7 +46,7 @@ function printerEnv() {
   };
 }
 
-async function start() {
+async function start({ locked = false } = {}) {
   const { page, verifier, state } = await authorize();
   assert.equal(page.status, 200);
   assert.equal(page.headers.get('referrer-policy'), 'strict-origin');
@@ -57,8 +57,9 @@ async function start() {
   const html = await page.text();
   const id = html.match(/name="request_id"\s+value="([^"]+)"/)?.[1];
   assert.ok(id);
-  assert.match(html, /name="email"/);
-  assert.match(html, /name="access_code"/);
+  assert.equal(html.includes('name="setup_secret"'), locked);
+  assert.equal(html.includes('name="email"'), !locked);
+  assert.equal(html.includes('name="access_code"'), !locked);
   assert.doesNotMatch(html, /name="(?:username|password)"/);
   const submit = (action, fields, headers = {}) => post('/login', { request_id: id, action, ...fields }, {
     Cookie: cookie.split(';')[0], Origin: origin, ...headers,
@@ -72,6 +73,7 @@ async function codeGrant(session) {
     assert.equal((await session.submit('lan', { access_code: 'test1234' })).status, 200);
   }
   const { verifier, state } = session;
+  assert.equal((await session.submit('review')).status, 200);
   const login = await session.submit('authorize');
   assert.equal(login.status, 303);
   const callback = new URL(login.headers.get('location'));
@@ -95,7 +97,7 @@ test('missing or invalid OAuth configuration fails closed', async () => {
   writeFileSync('/config/broken.json', '{}', { mode: 0o600 });
   const configured = printerEnv();
   for (const env of [{}, { BAMBU_OAUTH_CONFIG: '/config/broken.json' },
-    { ...configured, BAMBU_PRINTER_SERIAL: '' }, { ...configured, BAMBU_ONBOARDING_LAN_IP: 'invalid' },
+    { ...configured, BAMBU_PRINTER_SERIAL: 'bad serial' }, { ...configured, BAMBU_ONBOARDING_LAN_IP: 'invalid' },
     { BAMBU_OAUTH_CONFIG: '/config/absent.json', BAMBU_ALLOW_UNAUTHENTICATED: 'true' }]) {
     await assert.rejects(withListeningServer(env, async () => {
       const response = await request('/mcp', { method: 'POST' });
@@ -253,6 +255,69 @@ test('a Bambu account must own the configured printer to authorize cloud access'
   });
 });
 
+test('changing a legacy printer target requires the connector owner', async () => {
+  const env = printerEnv();
+  await withListeningServer(env, async () => {
+    const session = await start();
+    const lan = { serial: 'OTHER', ip: '192.0.2.2', access_code: 'test1234' };
+    const challenge = await session.submit('lan', lan);
+    assert.match(await challenge.text(), /name="setup_secret"/);
+    rejected(await session.submit('lan', lan));
+    rejected(await session.submit('review'));
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json'), false);
+    const other = await start();
+    const address = await other.submit('lan', { ...lan, serial: 'FIXTURE' });
+    assert.match(await address.text(), /name="setup_secret"/);
+    rejected(await other.submit('authorize'));
+  });
+});
+
+test('browser enrollment verifies and persists one printer with no printer environment settings', async () => {
+  const env = { ...printerEnv(), BAMBU_PRINTER_SERIAL: '', BAMBU_PRINTER_MODEL: '', BAMBU_ONBOARDING_LAN_IP: '' };
+  const lan = { serial: 'FIXTURE', ip: '192.0.2.1', model: 'P1S', access_code: 'test1234' };
+  let access;
+  await withListeningServer(env, async () => {
+    const session = await start({ locked: true });
+    rejected(await session.submit('lan', lan));
+    rejected(await session.submit('unlock', { setup_secret: 'wrong' }));
+    const unlocked = await session.submit('unlock', { setup_secret: secret });
+    const setup = await unlocked.text();
+    for (const name of ['serial', 'ip', 'access_code']) assert.ok(setup.includes(`name="${name}"`));
+    assert.ok(!setup.includes(secret));
+    rejected(await session.submit('lan', { ...lan, serial: 'bad serial' }));
+    rejected(await session.submit('lan', { ...lan, ip: 'invalid' }));
+    const verified = await session.submit('lan', lan);
+    assert.equal(verified.status, 200);
+    assert.ok(!(await verified.text()).includes(lan.access_code));
+    rejected(await session.submit('cloud_send', { serial: 'OTHER', email: 'owner@example.invalid', region: 'China' }));
+    assert.equal((await session.submit('cloud_send', { serial: 'FIXTURE', email: 'owner@example.invalid', region: 'China' })).status, 200);
+    assert.equal((await session.submit('cloud_verify', { code: '234567' })).status, 200);
+    rejected(await session.submit('authorize'));
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json'), false);
+    const review = await session.submit('review');
+    const details = await review.text();
+    assert.match(details, /FIXTURE/);
+    assert.match(details, /192\.0\.2\.1/);
+    assert.ok(!details.includes(lan.access_code));
+    const issued = await token(await codeGrant(session));
+    assert.equal(issued.status, 200);
+    assert.equal(JSON.parse(readFileSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json')).FIXTURE.model, 'P1S');
+    access = (await issued.json()).access_token;
+  });
+  await withListeningServer(env, async () => {
+    const client = await connectClient(access);
+    try {
+      const printers = await client.callTool({ name: 'list_printers', arguments: {} });
+      assert.match(printers.content[0].text, /FIXTURE/);
+      assert.doesNotMatch(printers.content[0].text, /OTHER/);
+      const files = await client.callTool({ name: 'list_files', arguments: { printer: 'cloud-FIXTURE' } });
+      assert.ok(!files.isError, files.content[0].text);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 test('an accepted email code survives profile and discovery failures while printer proof still requires the correct account', async () => {
   const env = { ...printerEnv(), TEST_PROFILE_DENIED: 'true' };
   const file = env.BAMBU_MCP_CONFIG_DIR + '/cloud.json';
@@ -318,7 +383,22 @@ test('cloud and LAN setup in a single connection immediately enables cloud contr
     assert.match(await tfa.text(), /authenticator/i);
     rejected(await session.submit('authorize'));
     assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cloud.json'), false);
-    assert.equal((await session.submit('cloud_verify', { code: '123456' })).status, 200);
+    const verified = await session.submit('cloud_verify', { code: '123456' });
+    assert.equal(verified.status, 200);
+    const setup = await verified.text();
+    assert.match(setup, /name="access_code"/);
+    assert.match(setup, /Skip LAN and review/);
+    assert.doesNotMatch(setup, /value="authorize"/);
+    rejected(await session.submit('authorize'));
+    const review = await session.submit('review');
+    assert.equal(review.status, 200);
+    assert.match(await review.text(), /Printer LAN<\/dt><dd>Skipped/);
+    assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cloud.json'), false);
+    const back = await session.submit('edit_setup');
+    const resumed = await back.text();
+    assert.match(resumed, /name="access_code"/);
+    assert.doesNotMatch(resumed, /name="email"/);
+    rejected(await session.submit('authorize'));
     assert.equal((await session.submit('lan', { access_code: 'test1234' })).status, 200);
     assert.equal(existsSync(env.BAMBU_MCP_CONFIG_DIR + '/cameras.json'), false, 'verified LAN credentials require consent before saving');
     const issued = await token(await codeGrant(session));
@@ -352,6 +432,7 @@ test('cloud setup verifies printer replies when discovery is blocked and reports
     const offline = await verify('offline@example.invalid');
     assert.equal(JSON.parse(readFileSync(env.BAMBU_MCP_CONFIG_DIR + '/cloud.json')).accessToken, 'fixture-report');
     rejected(await offline.submit('authorize_offline'));
+    assert.equal((await offline.submit('review')).status, 200);
     const warning = await offline.submit('authorize');
     assert.equal(warning.status, 503);
     assert.match(await warning.text(), /Retry cloud connection/);

@@ -316,10 +316,20 @@
    let devices: CloudDevice[];
    try {
 -    devices = await listDevices(creds.accessToken, creds.region);
-+    const serial = process.env.BAMBU_PRINTER_SERIAL;
++    const serial = creds.printerSerial || process.env.BAMBU_PRINTER_SERIAL;
 +    devices = serial
-+      ? [{ dev_id: serial, name: serial, model: process.env.BAMBU_PRINTER_MODEL || undefined }]
++      ? [{ dev_id: serial, name: serial, model: creds.printerModel || process.env.BAMBU_PRINTER_MODEL || undefined }]
 +      : await listDevices(creds.accessToken, creds.region);
    } catch (e: any) {
      return {
        loggedIn: true,
+--- a/src/cloud-store.ts
++++ b/src/cloud-store.ts
+@@ -9,5 +9,7 @@
+ export interface CloudCredentials {
++  printerSerial?: string;
++  printerModel?: string;
+   region: string; // "US" | "China" | ...
+   email: string;
+   /** MQTT username, e.g. "u_1234567". Derived from the JWT at login. */
+   username: string;

@@ -14,9 +14,9 @@ The public HTTPS proxy must forward the discovery, authorization, sign-in and to
 
 ## Printer setup
 
-- **OAuth onboarding** — Set `BAMBU_PRINTER_SERIAL` to the intended printer and `BAMBU_PRINTER_MODEL` to its model. To offer the LAN option, set `BAMBU_ONBOARDING_LAN_IP` to the printer’s IPv4 address. An installation with these settings can start with an empty printer configuration.
-- **Cloud ownership** — The app checks the account’s bound devices. If Bambu blocks discovery, the app uses the signed-in account to request the configured printer’s firmware version over cloud MQTT. The printer must be online to answer. LAN verification is also available when a LAN address is configured.
-- **Existing console and LAN settings** — `bambu login`, `bambu lan SERIAL IPV4 MODEL` and the existing `BAMBU_LAN_IP` / `BAMBU_LAN_ACCESS_CODE` settings still support manual configuration. For fresh OAuth setup, supply only the printer identity and optional onboarding address.
+- **OAuth onboarding** — Enter the printer serial, LAN IPv4 address and access code in the browser. Setup asks for the existing connector client secret when choosing a new printer on an unconfigured server. Legacy serial and onboarding IP settings prefill the form. Changing a configured serial also requires the connector secret. `BAMBU_PRINTER_MODEL` remains an optional model hint.
+- **Cloud ownership** — The app checks the account’s bound devices. If Bambu blocks discovery, the app uses the signed-in account to request the configured printer’s firmware version over cloud MQTT. The printer must be online to answer. LAN verification uses the address entered on the setup page.
+- **Existing console and LAN settings** — `bambu login`, `bambu lan SERIAL IPV4 MODEL` and the existing `BAMBU_LAN_IP` / `BAMBU_LAN_ACCESS_CODE` settings still support manual configuration.
 - **File transfers** — The printer must allow LAN FTPS on TCP 990 and its passive data port. Transfers verify the printer serial against the bundled Bambu CA.
 - **Camera** — Enable LAN Mode Liveview on the printer. Supported models use port 6000 or RTSPS on port 322.
 - **Signing** — To use `sign_message`, supply your own PEM credentials through `BAMBU_APP_PRIVATE_KEY` and `BAMBU_APP_CERTIFICATE`.

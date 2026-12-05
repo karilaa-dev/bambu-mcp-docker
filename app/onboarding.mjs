@@ -31,10 +31,10 @@ function reportCloudFailure(stage, err) {
 }
 
 export function createPrinterOnboarding(fleet) {
-  const serial = process.env.BAMBU_PRINTER_SERIAL;
   // Two verified browsers can finish together. Install one set of credentials and MQTT clients at a time.
   let pending = Promise.resolve();
   return async (action, fields, session) => {
+    const serial = session.serial || fields.serial;
     if (action === 'authorize') {
       const apply = pending.then(async () => {
         if (Date.now() >= session.expires * 1000) throw new Error('Setup expired.');
@@ -48,7 +48,7 @@ export function createPrinterOnboarding(fleet) {
           }
         }
         if (session.cloud) {
-          saveCloud(session.cloud);
+          saveCloud({ ...session.cloud, printerModel: session.lan?.model || session.cloud.printerModel });
           const result = await syncCloudPrinters(fleet);
           if (!result.connected.includes(`cloud-${serial}`)) return 'cloud_offline';
         }
@@ -57,9 +57,12 @@ export function createPrinterOnboarding(fleet) {
       return apply;
     }
     if (action === 'lan') {
-      const ip = process.env.BAMBU_ONBOARDING_LAN_IP;
+      const ip = session.ip;
       const accessCode = fields.access_code;
-      const model = process.env.BAMBU_PRINTER_MODEL;
+      if (fields.model !== undefined && (typeof fields.model !== 'string' || !/^[A-Za-z0-9 _-]{0,40}$/.test(fields.model))) {
+        throw new CloudSignInError(400, 'Enter a printer model such as P1S or X1 Carbon.');
+      }
+      const model = fields.model?.trim() || session.cloud?.printerModel || process.env.BAMBU_PRINTER_MODEL;
       if (typeof accessCode !== 'string' || !validLanPrinter(serial, { ip, accessCode })) {
         throw new Error('Invalid printer access code or LAN configuration.');
       }
@@ -69,7 +72,7 @@ export function createPrinterOnboarding(fleet) {
       }
       // FTPS verifies both the printer certificate and the access code without disturbing live MQTT.
       await withFtpClient({ host: ip, serialNumber: serial, accessCode }, () => {});
-      session.lan = { ip, accessCode, model };
+      session.lan = { ip, accessCode, ...(model && { model }) };
       return;
     }
     if (action === 'cloud_send') {
@@ -138,7 +141,8 @@ export function createPrinterOnboarding(fleet) {
         probe.disconnect();
       }
     }
-    session.cloud = { ...candidate, username, savedAt: new Date().toISOString() };
+    session.cloud = { ...candidate, printerSerial: serial, printerModel: devices?.find(device => device.dev_id === serial)?.model,
+      username, savedAt: new Date().toISOString() };
     delete session.cloudLogin;
   };
 }

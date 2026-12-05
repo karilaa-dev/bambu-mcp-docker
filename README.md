@@ -15,25 +15,23 @@ Create a private `oauth.json` with the public MCP URL and a predefined ChatGPT c
 }
 ```
 
-Use the exact redirect URI shown in ChatGPT. Replace the printer serial, model and local address below with yours. The LAN address enables file transfers and camera setup during connection.
+Use the exact redirect URI shown in ChatGPT.
 
 ```sh
 docker build -t bambu-mcp:local .
 docker run -d --name bambu-mcp --init \
   -p 127.0.0.1:8000:8000 \
-  -e BAMBU_PRINTER_SERIAL=YOUR_SERIAL -e BAMBU_PRINTER_MODEL=P1S \
-  -e BAMBU_ONBOARDING_LAN_IP=192.168.1.50 \
   -v bambu-config:/config -v bambu-files:/files \
   --mount type=bind,src="$PWD/oauth.json",dst=/config/oauth.json,readonly \
   bambu-mcp:local
 ```
 
-Forward the public HTTPS origin to port 8000. In ChatGPT, enter `server_url`, select **OAuth**, and supply `oauth_client_id` and `oauth_client_secret`. Selecting **Connect** opens the app’s printer setup page.
+Forward the public HTTPS origin to port 8000. In ChatGPT, enter `server_url`, select **OAuth**, and supply `oauth_client_id` and `oauth_client_secret`. Selecting **Connect** opens the app’s printer setup page. On a fresh installation, unlock setup with the same connector client secret. Enter the serial from the printer label on the page.
 
 - For **Bambu Cloud**, enter the email for the Bambu account that owns the printer, then the code Bambu sends. Enter an authenticator code if prompted. If Bambu accepts your code but cannot supply your account ID, the form shows where to find it in Bambu Studio. You can finish printer verification in the same session.
-- For **LAN**, enter the eight-character access code from the printer’s network settings. The app verifies it directly with the printer. Choose this for SD file transfers or the LAN camera.
+- For **LAN**, enter the printer’s local IPv4 address and the eight-character access code from the printer’s network settings. The app verifies it directly with the printer. Choose this for SD file transfers or the LAN camera.
 
-You can set up both before approving ChatGPT access. The saved connection is available immediately. Call `list_printers` to get its ID.
+Verify both connections, or explicitly skip the remaining one and review. On the review page, choose **Back to printer setup** to keep configuring, or **Allow access and return to ChatGPT** to finish. The saved connection is available immediately. Call `list_printers` to get its ID.
 
 ## Upload and print a file
 
@@ -59,8 +57,8 @@ Call `start_print` when you’re ready. For example, for plate 1 using AMS tray 
 
 ## Compose and Unraid
 
-For Compose, copy `.env.example` to `.env`, enter the printer serial, model and optional LAN address, and place `oauth.json` in the writable `CONFIG_DIR`. Set `FILES_DIR` to share a slicer output directory. Run `docker compose up -d --build`. The host binding defaults to `127.0.0.1:8000`. Set `MCP_BIND` and `MCP_PORT` to change it.
+For Compose, copy `.env.example` to `.env`, set your volume paths and place `oauth.json` in the writable `CONFIG_DIR`. Set `FILES_DIR` to share a slicer output directory. Run `docker compose up -d --build`. The host binding defaults to `127.0.0.1:8000`. Set `MCP_BIND` and `MCP_PORT` to change it.
 
-For Unraid, install the [container template](unraid/bambu-mcp.xml), select the HTTP port, and set the appdata, file directory and printer fields. When installing from this checkout before a published release, build locally and set **Repository** to `bambu-mcp:local`.
+For Unraid, install the [container template](unraid/bambu-mcp.xml), select the HTTP port, and set the appdata and file directories. The template tracks `ghcr.io/karilaa-dev/bambu-mcp-docker:latest`.
 
 See [operations](docs/operations.md) for settings, diagnostics, tests and image provenance.
