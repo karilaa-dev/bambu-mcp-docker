@@ -17,6 +17,18 @@ export function refreshLanPrinters() {
 }
 
 export class PrinterOwnershipError extends Error {}
+export class CloudSignInError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function reportCloudFailure(stage, err) {
+  // Upstream exceptions can include response bodies. Log only the stage and HTTP status.
+  const status = /\bHTTP ([1-5]\d\d)\b/.exec(err?.message)?.[1];
+  console.error(`Bambu ${stage} failed${status ? ` (HTTP ${status})` : ''}.`);
+}
 
 export function createPrinterOnboarding(fleet) {
   const serial = process.env.BAMBU_PRINTER_SERIAL;
@@ -70,36 +82,63 @@ export function createPrinterOnboarding(fleet) {
       session.cloudLogin = { email, region };
       return;
     }
-    if (action !== 'cloud_verify' || !session.cloudLogin || typeof fields.code !== 'string' || !/^\d{6}$/.test(fields.code)) {
-      throw new Error('Invalid verification request.');
+    const login = session.cloudLogin;
+    if (action === 'cloud_verify') {
+      if (typeof fields.code !== 'string' || !/^\d{6}$/.test(fields.code)) throw new CloudSignInError(400, 'Enter the six-digit verification code.');
+      let result;
+      try {
+        result = login.tfaKey ? await loginWithTfa(login.tfaKey, fields.code, login.region) : await loginWithCode(login.email, fields.code, login.region);
+      } catch (err) {
+        reportCloudFailure(login.tfaKey ? 'authenticator verification' : 'email verification', err);
+        throw new CloudSignInError(503, 'Bambu sign-in is unavailable. Try again shortly.');
+      }
+      if (result.status === 'tfa' && result.tfaKey) {
+        login.tfaKey = result.tfaKey;
+        return 'tfa';
+      }
+      if (result.reason === 'expired_code') throw new CloudSignInError(401, 'The Bambu verification code expired. Request another code.');
+      if (result.status !== 'success' || !result.accessToken) throw new CloudSignInError(401, 'Bambu could not verify the code. Check the latest code and try again.');
+      const username = result.username || await getAccountUsername(result.accessToken, login.region).catch(err => {
+        reportCloudFailure('account ID lookup', err);
+      });
+      // Keep accepted credentials only in this expiring grant until printer proof and consent.
+      login.candidate = { email: login.email, region: login.region, username, accessToken: result.accessToken,
+        refreshToken: result.refreshToken, expiresAt: result.expiresAt };
+      delete login.tfaKey;
     }
-    const { email, region, tfaKey } = session.cloudLogin;
-    const result = tfaKey ? await loginWithTfa(tfaKey, fields.code) : await loginWithCode(email, fields.code, region);
-    if (result.status === 'tfa' && result.tfaKey) {
-      session.cloudLogin.tfaKey = result.tfaKey;
-      return 'tfa';
-    }
-    if (result.status !== 'success' || !result.accessToken) throw new Error('Bambu sign-in failed.');
-    const devices = await listDevices(result.accessToken, region).catch(() => null);
+    const candidate = login.candidate;
+    const devices = await listDevices(candidate.accessToken, candidate.region).catch(err => {
+      reportCloudFailure('printer discovery', err);
+      return null;
+    });
     if (devices && !devices.some(device => device.dev_id === serial)) throw new PrinterOwnershipError();
-    const username = result.username || await getAccountUsername(result.accessToken, region);
-    if (!devices) {
-      // A broker login alone does not demonstrate access to the pinned printer's report topic.
-      const probe = new BambuMQTTClient({ host: mqttHostForRegion(region), port: 8883, username, password: result.accessToken, deviceId: serial });
+    let username = candidate.username;
+    if (action === 'cloud_account') {
+      if (typeof fields.account_id !== 'string' || !/^[0-9]{1,20}$/.test(fields.account_id)) throw new CloudSignInError(400, 'Enter the numeric Bambu account ID.');
+      username = `u_${fields.account_id}`;
+    }
+    if (!username) return;
+    if (!devices || action === 'cloud_account') {
+      const probe = new BambuMQTTClient({ host: mqttHostForRegion(candidate.region), port: 8883, username, password: candidate.accessToken, deviceId: serial });
       try {
         await probe.connect();
-        const info = await probe.getVersion();
-        if (info.command !== 'get_version' || !Array.isArray(info.module) || !info.module.some(module => typeof module?.sw_ver === 'string' && module.sw_ver)) {
-          throw new PrinterOwnershipError();
+        if (!devices) {
+          // A broker login alone does not prove access to the pinned printer.
+          const info = await probe.getVersion();
+          if (info.command !== 'get_version' || !Array.isArray(info.module) || !info.module.some(module => typeof module?.sw_ver === 'string' && module.sw_ver)) {
+            throw new PrinterOwnershipError();
+          }
         }
-      } catch {
-        throw new PrinterOwnershipError();
+      } catch (err) {
+        reportCloudFailure('MQTT printer verification', err);
+        throw new CloudSignInError(401, action === 'cloud_account'
+          ? 'Could not verify printer access with this account ID. Check the ID and that the printer is online.'
+          : 'Bambu accepted your code. Check that the printer is online and retry the printer check.');
       } finally {
         probe.disconnect();
       }
     }
-    session.cloud = { region, email, username, accessToken: result.accessToken, refreshToken: result.refreshToken,
-      expiresAt: result.expiresAt, savedAt: new Date().toISOString() };
+    session.cloud = { ...candidate, username, savedAt: new Date().toISOString() };
     delete session.cloudLogin;
   };
 }

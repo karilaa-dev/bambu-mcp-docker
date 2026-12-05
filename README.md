@@ -30,7 +30,7 @@ docker run -d --name bambu-mcp --init \
 
 Forward the public HTTPS origin to port 8000. In ChatGPT, enter `server_url`, select **OAuth**, and supply `oauth_client_id` and `oauth_client_secret`. Selecting **Connect** opens the app’s printer setup page.
 
-- For **Bambu Cloud**, enter the email for the Bambu account that owns the printer, then the code Bambu sends. Enter an authenticator code if prompted. The app checks that the configured printer belongs to that account.
+- For **Bambu Cloud**, enter the email for the Bambu account that owns the printer, then the code Bambu sends. Enter an authenticator code if prompted. If Bambu accepts your code but cannot supply your account ID, the form shows where to find it in Bambu Studio. You can finish printer verification in the same session.
 - For **LAN**, enter the eight-character access code from the printer’s network settings. The app verifies it directly with the printer. Choose this for SD file transfers or the LAN camera.
 
 You can set up both before approving ChatGPT access. The saved connection is available immediately. Call `list_printers` to get its ID.
