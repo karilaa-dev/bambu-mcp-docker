@@ -121,7 +121,8 @@ ${fields}<button type="submit" name="action" value="${action}">${submit}</button
 <input id="access_code" name="access_code" type="password" autocomplete="current-password" pattern="[A-Za-z0-9]{8}" maxlength="8" required>`, 'Verify LAN access'));
   }
   res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
-  res.set('Referrer-Policy', 'no-referrer');
+  // Preserve Origin on form POSTs without including the authorization query in Referer.
+  res.set('Referrer-Policy', 'strict-origin');
   res.status(status).send(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect Bambu MCP</title>
 <style>body{font:1rem/1.5 system-ui;max-width:28rem;margin:5vh auto;padding:0 1rem}form{border-top:1px solid #999;margin-top:1.5rem}label,input,select,button{display:block}input,select,button{box-sizing:border-box;font:inherit;padding:.65rem;width:100%;margin:.25rem 0 1rem;min-height:3rem}</style>

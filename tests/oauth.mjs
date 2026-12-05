@@ -49,6 +49,7 @@ function printerEnv() {
 async function start() {
   const { page, verifier, state } = await authorize();
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get('referrer-policy'), 'strict-origin');
   const cookie = page.headers.getSetCookie().find(c => c.includes('__Host-bambu-login='));
   assert.ok(cookie);
   assert.match(cookie, /HttpOnly/i);
@@ -131,6 +132,7 @@ test('predefined client authenticates to MCP using discovery, PKCE and rotating 
     rejected(await session.submit('authorize'));
     rejected(await session.submit('lan', lan, { Cookie: '' }));
     rejected(await session.submit('lan', lan, { Origin: 'https://other.example.invalid' }));
+    assert.equal((await session.submit('lan', lan, { Origin: 'null' })).status, 403);
     const denied = await session.submit('lan', { access_code: 'badcode1' });
     rejected(denied);
     assert.doesNotMatch(await denied.text(), /badcode1/);
