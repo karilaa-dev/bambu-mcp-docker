@@ -3,7 +3,7 @@ import { tfaResponse } from './tfa-fixture.mjs';
 const token = 'test.' + Buffer.from('{"username":"u_fixture"}').toString('base64url') + '.test';
 globalThis.fetch = async (url, init = {}) => {
   const { pathname: path, origin } = new URL(url);
-  if (origin === 'https://bambulab.com') return tfaResponse(path, init, 'challenge', token);
+  if (origin === 'https://bambulab.com') return tfaResponse(path, init, 'challenge', token, 302);
   const body = JSON.parse(init.body || '{}');
   if (path.endsWith('/sendemail/code')) return Response.json({});
   if (path.endsWith('/user/login') && body.password === 'dummy-password') {

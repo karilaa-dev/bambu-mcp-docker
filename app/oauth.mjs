@@ -211,7 +211,11 @@ export function installOAuth(app, onboard) {
     loginForm(res, id, pending.get(id));
   });
   const sendLimit = rateLimit({ ...limit, limit: 3, windowMs: 600000, skip: req => req.body?.action !== 'cloud_send' });
-  const proofLimit = rateLimit({ ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true, skip: req => !['cloud_verify', 'cloud_account', 'cloud_printer', 'lan'].includes(req.body?.action) });
+  const proofLimit = rateLimit({
+    ...limit, limit: 10, windowMs: 600000, skipSuccessfulRequests: true,
+    requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.statusCode >= 500,
+    skip: req => !['cloud_verify', 'cloud_account', 'cloud_printer', 'lan'].includes(req.body?.action),
+  });
   app.post('/login', rateLimit({ ...limit, limit: 60 }), express.urlencoded({ extended: false, limit: '8kb' }), sendLimit, proofLimit, async (req, res) => {
     const { request_id, action } = req.body || {};
     const grant = pending.get(request_id);

@@ -300,6 +300,10 @@ test('Bambu code expiration and sign-in outages show different recovery messages
     assert.equal(unavailable.status, 503);
     assert.match(await unavailable.text(), /Bambu sign-in is unavailable/i);
     rejected(await session.submit('authorize'));
+    for (let retry = 0; retry < 10; retry++) {
+      assert.equal((await session.submit('cloud_verify', { code: '234567' })).status, 503);
+    }
+    assert.equal((await session.submit('lan', { access_code: 'test1234' })).status, 200);
   });
 });
 

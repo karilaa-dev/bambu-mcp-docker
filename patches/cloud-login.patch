@@ -78,7 +78,7 @@
 +  await res.body?.cancel();
 +  if (res.status === 400 || res.status === 401) return { status: "error", message: "Bambu rejected the authenticator code." };
 +  const token = responseCookie(res, "token");
-+  if (!res.ok || !token) throw new Error(`Bambu could not verify the authenticator code (HTTP ${res.status}).`);
++  if ((!res.ok && ![301, 302, 303, 307, 308].includes(res.status)) || !token) throw new Error(`Bambu could not verify the authenticator code (HTTP ${res.status}).`);
 +  const accessToken = decodeURIComponent(token);
    const info = deriveTokenInfo(accessToken);
    return {
