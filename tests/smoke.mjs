@@ -96,6 +96,11 @@ test('cloud discovery and explicit serial selection use their respective MQTT br
       assert.ok(list.content[0].text.includes(printer), list.content[0].text);
       const version = await client.callTool({ name: 'get_version', arguments: { printer } });
       assert.equal(JSON.parse(version.content[0].text).host, host);
+      const job = { printer, file: 'cached.gcode.3mf' };
+      for (const [name, args] of [['start_print', job], ['start_prints', { jobs: [job] }]]) {
+        const reply = await client.callTool({ name, arguments: args });
+        assert.match(reply.content[0].text, /Print started/);
+      }
     });
   }
 });
@@ -112,7 +117,13 @@ test('LAN environment settings configure a printer and validate its address and 
   await withHttpServer({ ...env, NODE_OPTIONS: '--import=/tests/printer-fixture.mjs' }, async client => {
     const list = await client.callTool({ name: 'list_printers', arguments: {} });
     assert.match(list.content[0].text, /lan-FIXTURE/);
-    const version = await client.callTool({ name: 'get_version', arguments: { printer: 'lan-FIXTURE' } });
+    const id = 'lan-FIXTURE';
+    const replacement = { id, name: 'Other', host: '192.0.2.2', serial_number: 'OTHER', access_code: 'test1234' };
+    for (const [name, args] of [['add_printer', replacement], ['remove_printer', { id }]]) {
+      const reply = await client.callTool({ name, arguments: args });
+      assert.equal(reply.isError, true, reply.content[0].text);
+    }
+    const version = await client.callTool({ name: 'get_version', arguments: { printer: id } });
     assert.equal(JSON.parse(version.content[0].text).host, env.BAMBU_LAN_IP);
   });
 });

@@ -1,10 +1,16 @@
 --- a/src/config.ts
 +++ b/src/config.ts
-@@ -11,7 +11,17 @@
+@@ -11,7 +11,23 @@
    return CONFIG_FILE;
  }
 
 +let localPrinters: PrinterConfig[] = [];
++export function assertEditablePrinter(id: string): void {
++  if (localPrinters.some(printer => printer.id === id)) {
++    throw new Error(`Printer '${id}' is managed by the container LAN settings. Change those settings and restart the container.`);
++  }
++}
++
 +export function setLocalPrinters(printers: PrinterConfig[]): void {
 +  localPrinters = printers;
 +}
@@ -18,7 +24,7 @@
    try {
      const data = fs.readFileSync(CONFIG_FILE, "utf-8");
      return JSON.parse(data);
-@@ -26,7 +36,7 @@
+@@ -26,7 +42,7 @@
  }
 
  export function addPrinterToConfig(printer: PrinterConfig): void {
@@ -27,7 +33,7 @@
    const existing = config.printers.findIndex((p) => p.id === printer.id);
    if (existing >= 0) {
      config.printers[existing] = printer;
-@@ -37,7 +47,7 @@
+@@ -37,7 +53,7 @@
  }
 
  export function removePrinterFromConfig(id: string): boolean {
@@ -118,3 +124,29 @@
      ipcam_record?: string;
      timelapse?: string;
      resolution?: string;
+--- a/src/tools/management.ts
++++ b/src/tools/management.ts
+@@ -3,6 +3,7 @@
+ import type { FleetManager } from "../fleet-manager.js";
+ import {
+   addPrinterToConfig,
++  assertEditablePrinter,
+   removePrinterFromConfig,
+   loadConfig,
+   getConfigPath,
+@@ -44,6 +45,7 @@
+         ),
+     },
+     async ({ id, name, host, access_code, serial_number, model }) => {
++      assertEditablePrinter(id);
+       const config: PrinterConfig = {
+         id,
+         name,
+@@ -86,6 +88,7 @@
+       id: z.string().describe("ID of the printer to remove"),
+     },
+     async ({ id }) => {
++      assertEditablePrinter(id);
+       fleet.disconnectPrinter(id);
+       const removed = removePrinterFromConfig(id);
+       if (removed) {

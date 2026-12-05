@@ -173,7 +173,7 @@
 -  }
 -
 -  const tmp = join(tmpdir(), `bambu-mcp-${Date.now()}.3mf`);
-+  if (!target.accessCode) throw new Error("Configure LAN access or specify plate and ams_mapping.");
++  if (!target.accessCode) return undefined;
 +  const tmp = join(tmpdir(), `bambu-mcp-${randomUUID()}.3mf`);
    try {
 -    await downloadFile(host, accessCode, remotePath, tmp);
@@ -184,8 +184,7 @@
      const plates = Array.from(matches, (m) => parseInt(m[1], 10)).sort(
        (a, b) => a - b,
      );
--    if (plates.length === 0) return undefined;
-+    if (plates.length === 0) throw new Error("No sliced plates found.");
+     if (plates.length === 0) return undefined;
 
      const plate = plates[0];
      let filamentColors: string[] = [];
@@ -204,11 +203,9 @@
 -    const info = { plate, filament_colors: filamentColors, filament_ids: filamentIds };
 -    plateInfoCache.set(cacheKey, { info, timestamp: Date.now() });
 -    return info;
--  } catch {
--    return undefined;
 +    return { plate, filament_colors: filamentColors, filament_ids: filamentIds };
-+  } catch (error) {
-+    throw new Error(`Could not read sliced plate metadata. Specify plate and ams_mapping. ${(error as Error).message}`);
+   } catch {
+     return undefined;
    } finally {
      try {
        unlinkSync(tmp);
