@@ -7,7 +7,7 @@ import { readFileSync, statSync } from 'node:fs';
 async function terminal(command, prompts, env = {}) {
   const child = spawn('script', ['-qefc', command, '/dev/null'], {
     timeout: 8000,
-    env: { ...process.env, NODE_OPTIONS: '--import=/tests/login-fixture.mjs', ...env },
+    env: { ...process.env, ...env },
   });
   let transcript = '';
   let pending = '';
@@ -25,37 +25,6 @@ async function terminal(command, prompts, env = {}) {
   return transcript;
 }
 
-test('both upstream login challenge paths save private credentials', async () => {
-  const prompts = [['Region [US]/China:', ''], ['account email:', 'user@example.invalid']];
-  for (const method of ['1', '2']) {
-    const challenge = method === '1'
-      ? [['Enter the emailed code:', '234567']]
-      : [['Password (hidden):', 'dummy-password'], ['6-digit 2FA code:', '123456']];
-    const output = await terminal('bambu login', [...prompts, ['Choose [1]:', method], ...challenge]);
-    assert.ok(!output.includes('dummy-password'));
-    assert.ok(!output.includes('234567'));
-    assert.ok(!output.includes('123456'));
-    assert.ok(output.includes(method === '1' ? '******' : '*'.repeat('dummy-password'.length)));
-    const path = '/config/bambu/cloud.json';
-    const credentials = JSON.parse(readFileSync(path));
-    assert.equal(credentials.username, method === '1' ? 'u_12345' : 'u_fixture');
-    assert.equal(credentials.password, undefined);
-    assert.equal(statSync(path).mode & 0o777, 0o600);
-  }
-});
-
-test('blocked profile lookups allow local account ID entry after email login', async () => {
-  const transcript = await terminal('bambu login', [
-    ['Region [US]/China:', ''], ['account email:', 'user@example.invalid'], ['Choose [1]:', '1'],
-    ['Enter the emailed code:', '234567'], ['blank to cancel):', '98765'],
-  ], { TEST_PROFILE_DENIED: '1', TEST_DISCOVERY_DENIED: '1' });
-  assert.equal(JSON.parse(readFileSync('/config/bambu/cloud.json')).username, 'u_98765');
-  assert.match(transcript, /HTTP 403.*BAMBU_PRINTER_SERIAL/);
-  assert.ok(!transcript.includes('<html>'));
-  assert.ok(!transcript.includes('234567'));
-  assert.ok(!transcript.includes('opaque-test-token'));
-});
-
 test('console LAN setup masks the Access code with stars and saves the model per printer', async () => {
   const config = '/tmp/console-lan';
   const output = await terminal("bambu lan FIXTURE 192.0.2.1 'H2D Pro'", [['Access code:', 'lan12345']], {
@@ -66,4 +35,6 @@ test('console LAN setup masks the Access code with stars and saves the model per
   const path = config + '/cameras.json';
   assert.deepEqual(JSON.parse(readFileSync(path)).FIXTURE, { ip: '192.0.2.1', model: 'H2D Pro', accessCode: 'lan12345' });
   assert.equal(statSync(path).mode & 0o777, 0o600);
+  await terminal('bambu remove fixture', [], { BAMBU_MCP_CONFIG_DIR: config });
+  assert.deepEqual(JSON.parse(readFileSync(path)), {});
 });

@@ -4,7 +4,8 @@ export function logToolCalls(transport, log = line => console.error(line)) {
   const receive = transport.onmessage;
   transport.onmessage = (message, extra) => {
     if (message?.method === 'tools/call' && message.id !== undefined) {
-      pending.set(message.id, { name: String(message.params?.name ?? '?').slice(0, 64), started: Date.now() });
+      const name = String(message.params?.name ?? '');
+      pending.set(message.id, { name: /^[a-z_0-9]{1,64}$/.test(name) ? name : '?', started: Date.now() });
     }
     return receive?.call(transport, message, extra);
   };
@@ -14,8 +15,8 @@ export function logToolCalls(transport, log = line => console.error(line)) {
     if (call) {
       pending.delete(message.id);
       let outcome = 'ok';
-      if (message.error) outcome = `jsonrpc error ${message.error.code}: ${String(message.error.message).slice(0, 160)}`;
-      else if (message.result?.isError) outcome = `tool error: ${String(message.result.content?.[0]?.text ?? '').slice(0, 160)}`;
+      if (message.error) outcome = `jsonrpc error ${message.error.code}`;
+      else if (message.result?.isError) outcome = 'tool error';
       log(`tools/call ${call.name} -> ${outcome} (${Date.now() - call.started} ms)`);
     }
     return send(message, options);

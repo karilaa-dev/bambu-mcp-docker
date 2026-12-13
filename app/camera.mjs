@@ -1,155 +1,150 @@
-import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { captureFrame as capturePort6000 } from './dist/camera-client.js';
+import { cameraProtocols, openCamera, streamPath } from './protocol/camera.mjs';
+import { loadPrinterIssuer } from './protocol/tls.mjs';
+import { describeError, UserError } from './errors.mjs';
 
-const JPEG_START = Buffer.from([0xff, 0xd8, 0xff]);
-const JPEG_END = Buffer.from([0xff, 0xd9]);
-const RTSPS_MODELS = /^(X1|X2|H2|H3|P2|P3)/i;
-const PORT6000_MODELS = /^(A1|A2|P1)/i;
-const COOLDOWN_MS = 500;
+class Liveview {
+  ended = false;
+  #source;
+  #latest;
+  #waiting;
+  #idle;
 
-const inFlight = new Map();
-const lastEndedAt = new Map();
-
-function redact(text, accessCode) {
-  if (!text) return '';
-  let out = text;
-  if (accessCode) {
-    out = out.replaceAll(encodeURIComponent(accessCode), '[redacted]').replaceAll(accessCode, '[redacted]');
+  constructor(target, options, previous) {
+    this.target = target;
+    this.options = options;
+    this.done = this.#run(previous);
   }
-  return out.trim();
-}
 
-export function buildRtspUrl(ip, accessCode, reportedUrl) {
-  let scheme = 'rtsps';
-  let port = 322;
-  let path = '/streaming/live/1';
-  if (typeof reportedUrl === 'string' && /^rtsps?:\/\//i.test(reportedUrl)) {
-    try {
-      const parsed = new URL(reportedUrl);
-      scheme = parsed.protocol.slice(0, -1).toLowerCase();
-      port = parsed.port ? Number(parsed.port) : (scheme === 'rtsps' ? 322 : 554);
-      if (parsed.pathname && parsed.pathname !== '/') path = parsed.pathname + parsed.search;
-    } catch {}
+  matches(target) {
+    return !this.ended && this.target.ip === target.ip && this.target.accessCode === target.accessCode
+      && streamPath(this.target.reportedUrl) === streamPath(target.reportedUrl);
   }
-  return `${scheme}://bblp:${encodeURIComponent(accessCode)}@${ip}:${port}${path}`;
-}
 
-function runRtspCapture(ip, accessCode, { reportedUrl, timeoutMs = 20000, ffmpegBin = 'ffmpeg' } = {}) {
-  const url = buildRtspUrl(ip, accessCode, reportedUrl);
-  const ioTimeoutUs = Math.min(Math.max(timeoutMs - 2000, 1000), 10000) * 1000;
-  return new Promise((resolve, reject) => {
-    const args = [
-      '-hide_banner',
-      '-loglevel', 'warning',
-      '-rtsp_transport', 'tcp',
-      '-allowed_media_types', 'video',
-      '-use_wallclock_as_timestamps', '1',
-      '-analyzeduration', '1500000',
-      '-probesize', '1000000',
-      '-timeout', String(ioTimeoutUs),
-      '-i', url,
-      '-an', '-sn', '-dn',
-      '-frames:v', '1',
-      '-f', 'image2pipe',
-      '-vcodec', 'mjpeg',
-      '-q:v', '4',
-      'pipe:1',
-    ];
-    const child = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks = [];
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-    let killTimer;
+  #armIdle() {
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => this.stop(), this.options.idleMs);
+  }
 
-    const done = (err, data) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(killTimer);
-      lastEndedAt.set(ip, Date.now());
-      if (err) reject(err);
-      else resolve(data);
-    };
+  frame(fresh) {
+    clearTimeout(this.#idle);
+    if (!fresh && this.#latest && Date.now() - this.#latest.at < this.options.maxAgeMs) {
+      // Another caller may already be waiting for a newer frame.
+      if (!this.#waiting) this.#armIdle();
+      return Promise.resolve(this.#latest);
+    }
+    // One shared waiter even if many stateless MCP requests arrive at once.
+    this.#waiting ??= Promise.withResolvers();
+    return this.#waiting.promise;
+  }
 
-    const formatDetail = (code, signal) => {
-      const safeErr = redact(stderr, accessCode);
-      const parts = [];
-      if (code != null) parts.push(`exit ${code}`);
-      else if (signal) parts.push(`signal ${signal}`);
-      if (safeErr) parts.push(safeErr.slice(-500));
-      return parts.length ? ` (${parts.join('; ')})` : '';
-    };
+  stop(reason = new UserError('Camera stream closed. Request a new frame.')) {
+    if (!this.ended) {
+      this.ended = true;
+      clearTimeout(this.#idle);
+      this.#latest = undefined;
+      this.#waiting?.reject(reason);
+      this.#waiting = undefined;
+      this.#source?.stop();
+    }
+    return this.done;
+  }
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      // Send SIGTERM first so FFmpeg can send RTSP TEARDOWN and release the printer's session slot.
-      try { child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch {}
-        const msg = `RTSPS camera capture timed out after ${timeoutMs}ms${formatDetail(null, 'SIGKILL')}. Check that no other liveview stream is holding the printer's RTSP slot, "LAN Only Liveview" is enabled, and TCP 322 is reachable.`;
-        console.error(msg);
-        done(new Error(msg));
-      }, 1500);
-    }, timeoutMs);
-
-    child.stdout.on('data', chunk => chunks.push(chunk));
-    child.stderr.on('data', chunk => {
-      if (stderr.length < 8192) stderr += chunk.toString('utf8');
-    });
-    child.on('error', err => done(new Error(`Could not start camera decoder: ${err.message}`)));
-    child.on('close', (code, signal) => {
-      const buf = Buffer.concat(chunks);
-      const start = buf.indexOf(JPEG_START);
-      const end = start >= 0 ? buf.lastIndexOf(JPEG_END) : -1;
-      if (!timedOut && code === 0 && start >= 0 && end > start) {
-        return done(null, buf.subarray(start, end + 2));
+  async #run(previous) {
+    // Include the old socket's close event (or child process exit) and the
+    // cooldown before opening a slot, even across access-code changes.
+    await previous;
+    const { open, timeoutMs, cooldownMs } = this.options;
+    const protocols = cameraProtocols(this.target);
+    let failures = 0, protocol = 0, receivedFrame = false, checkedIssuer = false;
+    while (!this.ended) {
+      let timeout, failure;
+      const watchdog = () => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+          failure = new UserError('Camera frame timed out.');
+          this.#latest = undefined;
+          this.#source.stop();
+        }, timeoutMs);
+      };
+      try {
+        this.#source = open(this.target, protocols[protocol], jpeg => {
+          if (this.ended || failure) return;
+          // Once we know the protocol, reconnect with that same one.
+          // Each recovery gets a new retry budget after a good frame.
+          failures = 0;
+          checkedIssuer = false;
+          receivedFrame = true;
+          watchdog();
+          this.#latest = { jpeg, at: Date.now() };
+          if (this.#waiting) {
+            this.#waiting.resolve(this.#latest);
+            this.#waiting = undefined;
+            this.#armIdle();
+          }
+        });
+        watchdog();
+        const reason = await this.#source.closed;
+        failure ??= reason;
+      } catch (err) { failure = err; }
+      clearTimeout(timeout);
+      this.#source = undefined;
+      this.#latest = undefined;
+      // A missing certificate chain is independent of protocol detection.
+      // Give a verified issuer one chance even if the first JPEG probe failed.
+      const missingIssuer = ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'].includes(failure?.code);
+      if (!this.ended && this.#waiting && missingIssuer && !checkedIssuer) {
+        checkedIssuer = true;
+        if (await loadPrinterIssuer(this.target).catch(() => false)) {
+          await delay(cooldownMs);
+          continue;
+        }
       }
-      const detail = formatDetail(code, signal);
-      const hint = reportedUrl === 'disable'
-        ? ' Enable "LAN Only Liveview" in the printer settings.'
-        : ' Verify "LAN Only Liveview" is enabled on the printer, the Access code is correct, no other liveview stream is saturating port 322, and TCP 322 is reachable.';
-      const msg = timedOut
-        ? `RTSPS camera capture timed out after ${timeoutMs}ms${detail}.${hint}`
-        : `RTSPS camera capture failed${detail}.${hint}`;
-      console.error(msg);
-      done(new Error(msg));
+      if (!this.ended && (!this.#waiting || missingIssuer || ++failures >= 2)) {
+        const detail = failure ? describeError(failure) : 'Camera disconnected.';
+        this.stop(new UserError(`${detail} Check LAN Liveview, the access code and other active camera clients.`));
+      } else if (!this.ended && !receivedFrame) {
+        protocol = (protocol + 1) % protocols.length;
+      }
+      await delay(cooldownMs);
+    }
+  }
+}
+
+export class CameraPool {
+  #sessions = new Map();
+  #addresses = new Map();
+  #closed = false;
+
+  constructor({ open = openCamera, idleMs = 30_000, timeoutMs = 12_000, maxAgeMs = 1000, cooldownMs = 1000 } = {}) {
+    this.options = { open, idleMs, timeoutMs, maxAgeMs, cooldownMs };
+  }
+
+  capture(target, fresh = false) {
+    if (this.#closed) throw new UserError('Camera service is shutting down.');
+    const { serial, ip } = target;
+    const current = this.#sessions.get(serial);
+    if (current?.matches(target)) return current.frame(fresh);
+    // A printer can change addresses while its old socket is still closing.
+    // Keep that IP reserved through teardown and the cooldown as well.
+    const owner = this.#addresses.get(ip);
+    if (owner && owner.target.serial !== serial) {
+      throw new UserError('Camera address is already in use by another printer.');
+    }
+    const liveview = new Liveview(target, this.options, current?.stop());
+    this.#sessions.set(serial, liveview);
+    this.#addresses.set(ip, liveview);
+    liveview.done.then(() => {
+      if (this.#sessions.get(serial) === liveview) this.#sessions.delete(serial);
+      if (this.#addresses.get(ip) === liveview) this.#addresses.delete(ip);
     });
-  });
-}
+    return liveview.frame(fresh);
+  }
 
-export function captureRtspFrame(ip, accessCode, opts = {}) {
-  const existing = inFlight.get(ip);
-  if (existing) return existing;
-  let run;
-  run = (async () => {
-    try {
-      const cooldown = opts.cooldownMs ?? COOLDOWN_MS;
-      const elapsed = Date.now() - (lastEndedAt.get(ip) ?? 0);
-      if (cooldown > 0 && elapsed < cooldown) await delay(cooldown - elapsed);
-      return await runRtspCapture(ip, accessCode, opts);
-    } finally {
-      if (inFlight.get(ip) === run) inFlight.delete(ip);
-    }
-  })();
-  inFlight.set(ip, run);
-  return run;
-}
+  release(serial) { return this.#sessions.get(serial)?.stop(); }
 
-export async function captureCameraFrame(ip, accessCode, { model = '', reportedUrl } = {}) {
-  const hasRtspUrl = typeof reportedUrl === 'string' && /^rtsps?:\/\//i.test(reportedUrl);
-  const preferRtsp = hasRtspUrl || RTSPS_MODELS.test(model.trim());
-  const preferPort6000 = !hasRtspUrl && PORT6000_MODELS.test(model.trim());
-  if (preferRtsp) return captureRtspFrame(ip, accessCode, { reportedUrl });
-  if (preferPort6000) return capturePort6000(ip, accessCode);
-  try {
-    return await capturePort6000(ip, accessCode);
-  } catch (port6000Err) {
-    try {
-      return await captureRtspFrame(ip, accessCode, { reportedUrl });
-    } catch (rtspErr) {
-      throw new Error(`Camera capture failed over port 6000 (${port6000Err.message}) and RTSPS port 322 (${rtspErr.message})`);
-    }
+  async close() {
+    this.#closed = true;
+    await Promise.all([...this.#sessions.values()].map(session => session.stop()));
   }
 }

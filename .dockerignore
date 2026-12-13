@@ -1,8 +1,8 @@
 **
 !Dockerfile
-!patches/
-!patches/*
+!package.json
+!package-lock.json
 !app/
-!app/*.mjs
+!app/**/*.mjs
 !bin/
 !bin/bambu

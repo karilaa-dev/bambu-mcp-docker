@@ -6,10 +6,13 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Serve Bambu Lab printer tools over HTTP at /mcp. Place oauth.json in appdata and forward the public HTTPS origin to this container. During OAuth connection, sign in to Bambu Cloud, enter the printer serial, LAN IP and access code, or set up both.</Overview>
+  <Overview>Connect ChatGPT to Bambu Lab printers directly over LAN. Use direct FTPS transfers, inspect 3MF plates and share a single live camera session across requests. Place oauth.json in appdata and forward the public HTTPS origin to this container. Set up printers during OAuth connection.</Overview>
   <ExtraParams>--user 99:100 --init --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --restart=unless-stopped</ExtraParams>
   <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/bambu-mcp" Mode="rw" Description="Persistent settings and credentials. The container needs write access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp</Config>
   <Config Name="MCP HTTP port" Target="8000" Default="8000" Mode="tcp" Description="Host port for the MCP endpoint at /mcp." Type="Port" Display="always" Required="true" Mask="false">8000</Config>
   <Config Name="Print files" Target="/files" Default="/mnt/user/appdata/bambu-mcp/files" Mode="rw" Description="Shared directory for upload_file and download_file. Local paths in these tools refer to files under /files." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-mcp/files</Config>
-  <Config Name="Printer model" Target="BAMBU_PRINTER_MODEL" Default="" Mode="" Description="Optional. Model name such as P1S, A1, or H2D. Set for printing with a manually configured serial or LAN printer." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Printer model" Target="BAMBU_PRINTER_MODEL" Default="" Mode="" Description="Optional. Model name such as P1S, A1, or H2D. Helps select the camera and print protocol." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Tool profile" Target="BAMBU_TOOL_PROFILE" Default="standard|read-only|advanced" Mode="" Description="Choose 14 everyday tools, four read-only tools, or all 35 LAN tools including raw commands." Type="Variable" Display="always" Required="true" Mask="false">standard</Config>
+  <Config Name="Camera idle timeout" Target="BAMBU_CAMERA_IDLE_MS" Default="30000" Mode="" Description="Milliseconds without frame requests before releasing the camera slot." Type="Variable" Display="advanced" Required="false" Mask="false">30000</Config>
+  <Config Name="Camera frame age" Target="BAMBU_CAMERA_MAX_AGE_MS" Default="1000" Mode="" Description="Maximum frame age in milliseconds. Zero always waits for a new frame." Type="Variable" Display="advanced" Required="false" Mask="false">1000</Config>
 </Container>

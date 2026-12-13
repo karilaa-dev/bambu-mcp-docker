@@ -1,74 +1,34 @@
 import express from 'express';
-import { installOAuth } from './oauth.mjs';
-import { createPrinterOnboarding, refreshLanPrinters } from './onboarding.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { FleetManager } from './dist/fleet-manager.js';
-import { loadConfig } from './dist/config.js';
-import { decodeIp, getCamera } from './dist/camera-store.js';
-import { registerAmsTools } from './dist/tools/ams.js';
-import { registerCameraTools } from './dist/tools/camera.js';
-import { registerCloudTools, syncCloudPrinters } from './dist/tools/cloud.js';
-import { registerFileTools } from './dist/tools/files.js';
-import { registerGcodeTools } from './dist/tools/gcode.js';
-import { registerHardwareTools } from './dist/tools/hardware.js';
-import { registerManagementTools } from './dist/tools/management.js';
-import { registerPrintControlTools } from './dist/tools/print-control.js';
-import { registerSigningTools } from './dist/tools/signing.js';
-import { registerStatusTools } from './dist/tools/status.js';
+import { installOAuth } from './oauth.mjs';
+import { createPrinterOnboarding } from './onboarding.mjs';
+import { CameraPool } from './camera.mjs';
+import { Fleet } from './fleet.mjs';
+import { describeError } from './errors.mjs';
 import { logToolCalls } from './call-log.mjs';
+import { toolCatalog } from './tools/catalog.mjs';
+import manifest from '../package.json' with { type: 'json' };
 
-refreshLanPrinters();
-
-function distinctPrinters(printers) {
-  const routes = new Map();
-  for (const printer of printers) {
-    const { serialNumber, mode } = printer.config;
-    const previous = routes.get(serialNumber);
-    if (!previous || (printer.mqtt?.isConnected() && (mode === 'cloud' || !previous.mqtt?.isConnected()))) {
-      routes.set(serialNumber, printer);
-    }
-  }
-  return [...routes.values()];
+function milliseconds(name, fallback, min, max) {
+  const value = Number(process.env[name] || fallback);
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${name} must be between ${min} and ${max} milliseconds.`);
+  return value;
 }
 
-// Cloud MQTT and LAN storage can be configured for the same physical printer.
-function withLanAddress(printer) {
-  if (printer?.config.mode !== 'cloud') return printer;
-  const { config, mqtt } = printer;
-  const lan = loadConfig().printers.find(p => p.mode !== 'cloud' && p.serialNumber === config.serialNumber);
-  const camera = getCamera(config.serialNumber);
-  const host = lan?.host || camera?.ip || decodeIp(mqtt?.getCachedStatus()?.net?.info?.[0]?.ip);
-  return { ...printer, config: { ...config, host, accessCode: lan?.accessCode || camera?.accessCode } };
-}
-
-class PrinterFleet extends FleetManager {
-  getPrinter(id) { return withLanAddress(super.getPrinter(id)); }
-  getAllPrinters() { return distinctPrinters(super.getAllPrinters()).map(withLanAddress); }
-}
-const fleet = new PrinterFleet();
-
-// FTPS uses saved LAN credentials even while MQTT is disconnected.
-const files = new FleetManager();
-const fileConnection = config => fleet.getPrinter(config.id) || withLanAddress({ config });
-files.getAllPrinters = () => distinctPrinters(loadConfig().printers.map(fileConnection));
-files.getPrinter = id => {
-  const config = loadConfig().printers.find(p => p.id === id);
-  return config && fileConnection(config);
-};
-
-const readOnlyTools = new Set(['list_printers', 'get_status', 'get_version', 'list_files', 'get_camera_frame', 'cloud_status']);
-// File transfers can overwrite a destination. Print starts and arbitrary G-code can irreversibly alter a job.
-const destructiveTools = new Set([
-  'add_printer', 'remove_printer', 'sync_cloud_printers', 'cloud_logout', 'set_camera_access',
-  'upload_file', 'download_file', 'delete_file', 'start_print', 'start_prints', 'stop_print', 'skip_objects', 'send_gcode',
-]);
-// These tools accept a caller-selected network destination.
-const openWorldTools = new Set(['add_printer', 'get_camera_frame']);
-
+// All HTTP requests share the devices, independent of the MCP session.
+const cameras = new CameraPool({
+  idleMs: milliseconds('BAMBU_CAMERA_IDLE_MS', 30_000, 1000, 600_000),
+  maxAgeMs: milliseconds('BAMBU_CAMERA_MAX_AGE_MS', 1000, 0, 10_000),
+});
+const fleet = new Fleet(cameras);
 const app = express();
+app.disable('x-powered-by');
 app.get('/health', (_req, res) => res.json({ ready: true }));
-const oauthEnabled = installOAuth(app, createPrinterOnboarding(fleet));
+const profile = process.env.BAMBU_TOOL_PROFILE || 'standard';
+const oauthEnabled = installOAuth(app, createPrinterOnboarding(fleet), profile);
+const definitions = toolCatalog(fleet, { oauth: oauthEnabled, profile });
+
 app.use('/mcp', (req, res, next) => {
   if (req.headers.origin !== undefined && req.headers.origin !== process.env.MCP_ALLOWED_ORIGIN) {
     return res.sendStatus(403);
@@ -76,34 +36,12 @@ app.use('/mcp', (req, res, next) => {
   next();
 });
 app.post('/mcp', express.json(), async (req, res) => {
-  const server = new McpServer({ name: 'bambu-farm', version: '1.0.0' });
-  const tools = {
-    tool(name, description, inputSchema, handler) {
-      return server.registerTool(name, {
-        description, inputSchema,
-        annotations: {
-          readOnlyHint: readOnlyTools.has(name),
-          destructiveHint: destructiveTools.has(name),
-          openWorldHint: openWorldTools.has(name),
-        },
-        _meta: oauthEnabled ? { securitySchemes: [{ type: 'oauth2', scopes: ['bambu.mcp'] }] } : undefined,
-      }, handler);
-    },
-  };
-  registerManagementTools(tools, fleet);
-  registerStatusTools(tools, fleet);
-  registerPrintControlTools(tools, fleet);
-  registerHardwareTools(tools, fleet);
-  registerFileTools(tools, files);
-  registerCameraTools(tools, fleet);
-  registerAmsTools(tools, fleet);
-  registerGcodeTools(tools, fleet);
-  registerSigningTools(tools);
-  registerCloudTools(tools, fleet);
+  const server = new McpServer({ name: 'bambu-farm', version: manifest.version });
+  for (const [name, { config, call }] of definitions) server.registerTool(name, config, call);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.once('close', () => server.close().catch(() => {}));
   await server.connect(transport);
   logToolCalls(transport);
-  res.once('close', () => server.close());
   await transport.handleRequest(req, res, req.body);
 });
 app.all('/mcp', (_req, res) => res.set('Allow', 'POST').sendStatus(405));
@@ -113,12 +51,13 @@ app.use((err, _req, res, next) => {
   const message = status === 413 ? 'Request too large' : status === 400 ? 'Invalid JSON' : 'MCP request failed';
   res.status(status).json({ jsonrpc: '2.0', id: null, error: { code: status === 400 ? -32700 : -32603, message } });
 });
-app.listen(8000, '0.0.0.0', () => console.error('MCP listening on port 8000 at /mcp'));
 
-for (const config of loadConfig().printers.filter(p => p.mode !== 'cloud')) {
-  fleet.connectPrinter(config).catch(err => console.error(`Could not connect to ${config.id}: ${err.message}`));
+const http = app.listen(8000, '0.0.0.0', () => console.error('MCP listening on port 8000 at /mcp'));
+fleet.refreshLan().catch(err => console.error('LAN setup failed. ' + describeError(err)));
+
+async function shutdown() {
+  http.close();
+  await fleet.close();
 }
-syncCloudPrinters(fleet).then(result => {
-  if (result.error) console.error(result.error);
-  for (const failure of result.failed) console.error(`Could not connect to ${failure.id}: ${failure.error}`);
-}).catch(err => console.error(`Cloud discovery failed: ${err.message}`));
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);

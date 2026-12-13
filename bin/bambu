@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-cd /opt/bambu
+cd /opt/bambu/app
 fail() { echo "$*" >&2; exit 1; }
 tty_required() { [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || fail 'Run this command from an interactive console (docker exec -it).'; }
 config_dir() {
@@ -9,7 +9,7 @@ config_dir() {
         fail 'Mount /config with write and directory access for the container UID:GID.'
     mkdir -p "$BAMBU_MCP_CONFIG_DIR" || fail "Cannot create $BAMBU_MCP_CONFIG_DIR."
 }
-usage='Commands: check | login | lan SERIAL IPV4 [MODEL] | health | diagnose | status | serve'
+usage='Commands: check | lan SERIAL IPV4 [MODEL] | remove SERIAL | health | diagnose | status | serve'
 case ${1:-help} in
     serve|check)
         case ${BAMBU_PRINTER_SERIAL:-} in *[!a-zA-Z0-9]*) fail 'BAMBU_PRINTER_SERIAL must contain only the letters and digits from the printer serial number.' ;; esac
@@ -17,19 +17,23 @@ case ${1:-help} in
             const error = validateEnvLan(); if (error) { console.error(error); process.exit(1); }'
         if [ "$1" = serve ]; then exec node server.mjs; fi
         config_dir
-        node --input-type=module -e 'import { loadCloud } from "./dist/cloud-store.js"; import { loadConfig } from "./dist/config.js"; import { localPrinters } from "./local-printers.mjs";
-            const c = loadCloud(); if (!(c?.username && c.accessToken && c.region) && !localPrinters().length && !loadConfig().printers.some(p => p.mode !== "cloud")) process.exit(1)' ||
-            fail 'Missing or invalid Bambu credentials. Connect from ChatGPT to set up your printer, or run bambu login or bambu lan.'
+        node --input-type=module -e 'import { savedPrinters } from "./settings.mjs"; import { localPrinters } from "./local-printers.mjs";
+            if (!localPrinters().length && !savedPrinters().length) process.exit(1)' ||
+            fail 'No printer configured. Connect from ChatGPT or run bambu lan.'
         echo 'Local configuration present.'
         ;;
-    login) config_dir; tty_required; exec node dist/login-cli.js ;;
+    remove)
+        [ "$#" = 2 ] || fail 'Usage: bambu remove PRINTER_SERIAL'
+        config_dir
+        exec node lan.mjs remove "$2"
+        ;;
     lan)
         [ "$#" = 3 ] || [ "$#" = 4 ] || fail 'Usage: bambu lan PRINTER_SERIAL PRINTER_IPV4 [MODEL]'
         config_dir
         tty_required
         secret=$(node read-secret.mjs 'Printer Access code')
         shift
-        printf '%s' "$secret" | node lan.mjs "$@"
+        printf '%s' "$secret" | node lan.mjs set "$@"
         ;;
     status|diagnose|health) exec node health.mjs "$1" ;;
     help|-h|--help) echo "$usage" ;;

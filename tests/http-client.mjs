@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client } from '/opt/bambu/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
-import { StreamableHTTPClientTransport } from '/opt/bambu/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const endpoint = new URL('http://127.0.0.1:8000/mcp');
 
@@ -15,10 +15,7 @@ export async function connectClient(accessToken) {
 }
 
 export async function withListeningServer(env, run) {
-  const [command, ...args] = env.NODE_OPTIONS
-    ? ['node', '--experimental-test-module-mocks', '/opt/bambu/server.mjs']
-    : ['bambu', 'serve'];
-  const server = spawn(command, args, {
+  const server = spawn('bambu', ['serve'], {
     env: { ...process.env, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -31,7 +28,7 @@ export async function withListeningServer(env, run) {
       if (server.exitCode !== null || Date.now() >= deadline) throw new Error('HTTP server failed to start: ' + log);
       await delay(50);
     }
-    await run();
+    await run(() => log);
   } finally {
     server.kill();
     await exited;
@@ -39,10 +36,10 @@ export async function withListeningServer(env, run) {
 }
 
 export async function withHttpServer(env, run) {
-  await withListeningServer({ BAMBU_ALLOW_UNAUTHENTICATED: 'true', ...env }, async () => {
+  await withListeningServer({ BAMBU_ALLOW_UNAUTHENTICATED: 'true', ...env }, async logs => {
     const client = await connectClient();
     try {
-      await run(client);
+      await run(client, logs);
     } finally {
       await client.close();
     }
